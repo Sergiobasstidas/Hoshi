@@ -1,0 +1,3 @@
+source_id,combination_method,m1,m1_lower,m1_upper,m2,m2_lower,m2_upper,fluxratio,m1_ref,flag
+5086152743542494592,ASTROSPECTROSB2,0.750,0.740,0.760,0.550,0.545,0.555,0.40,,
+4493746564376875520,SB1_M1,1.100,1.000,1.200,,0.200,,,IsocLum,

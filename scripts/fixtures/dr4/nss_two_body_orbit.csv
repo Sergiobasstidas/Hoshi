@@ -1,0 +1,4 @@
+source_id,solution_type,significance,flags,parallax,parallax_error,period,period_error,t_periastron,eccentricity,eccentricity_error,inclination,arg_periastron,pos_ascending_node,semi_major_axis,semi_major_axis_error,mass_ratio,mass_ratio_error,semi_amplitude_primary,semi_amplitude_secondary,g_luminosity_ratio
+5535394155060356480,OrbitalTargetedSearch,40.0,0,2.5000,0.0500,800.0,5.0,100.0,0.30,0.02,60.0,40.0,120.0,1.20,0.02,,,,,
+5086152743542494592,AstroSpectroSB2,80.0,0,7.0100,0.0200,3.99,0.001,0.5,0.01,0.01,86.0,90.0,10.0,0.80,0.01,0.73,0.01,60.0,82.0,0.4
+4493746564376875520,SB1,20.0,0,,,12.00,0.01,3.0,0.10,0.02,,50.0,,,,,,15.0,,

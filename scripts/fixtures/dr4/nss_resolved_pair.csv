@@ -1,0 +1,4 @@
+source_id,source_id_secondary,solution_type,parallax,parallax_error,separation,separation_au,position_angle,fractional_mass_from_acceleration,total_mass_from_separation_au,physical_flags,efficiency,astrometric_jitter
+5726415887862017408,5726415887862017536,ResolvedPairAcceleration,50.0050,0.0400,1150.0,23.0,299.8,0.40,1.30,"[false,false,false,true]",0.8,0.10
+2368293487261055999,2368293487261055488,ResolvedPairJerk,200.0000,0.5000,230.0,1.15,351.5,0.30,0.19,"(false false false true)",0.7,0.20
+2090020902595370240,2090020906892114176,ResolvedPairAcceleration,20.0100,0.0300,500.0,25.0,10.0,0.05,1.20,"[false,false,true,true]",0.8,0.10

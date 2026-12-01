@@ -43,6 +43,9 @@ data/catalog/gaia_capa_orden.txt.gz
 # AT-HYG v3.2 completo (199 MB): se descarga con las URL de FUENTES.md
 data/raw/athyg/*
 !data/raw/athyg/FUENTES.md
+# Descarga de Gaia DR4 para las listas de data/catalog/dr4: python3 scripts/catalog/descargar_dr4.py descargar
+data/raw/gaia_dr4/*
+!data/raw/gaia_dr4/FUENTES.md
 # Datos crudos de SIMBAD (4,9 MB)
 data/raw/simbad/*
 !data/raw/simbad/FUENTES.md

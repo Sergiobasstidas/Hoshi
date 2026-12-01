@@ -12,6 +12,10 @@
     "hsb": "node scripts/catalog/build_hsb.js",
     "catalogo": "node scripts/catalogo.mjs",
     "auditoria": "node --max-old-space-size=8192 scripts/catalog/auditoria.js",
+    "dr4:listas": "node scripts/catalog/dr4_listas.js",
+    "dr4:comprobar": "python3 scripts/catalog/descargar_dr4.py comprobar",
+    "dr4:descargar": "python3 scripts/catalog/descargar_dr4.py descargar",
+    "dr4:cruce": "node scripts/catalog/cruce_dr4.js",
     "descargar:red": "node scripts/catalogo.mjs --descargar",
     "descargar:cercanas": "python3 scripts/catalog/descargar_cercanas.py cns5 && python3 scripts/catalog/descargar_cercanas.py gcns && python3 scripts/catalog/descargar_cercanas.py tmass && python3 scripts/catalog/descargar_cercanas.py astrometria && python3 scripts/catalog/descargar_cercanas.py hipparcos"
   },

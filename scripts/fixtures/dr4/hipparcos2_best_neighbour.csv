@@ -1,0 +1,2 @@
+source_id,original_ext_source_id,angular_distance,number_of_neighbours,ra,dec,ref_epoch,parallax,parallax_error,parallax_over_error,pmra,pmdec,ruwe,phot_g_mean_mag,bp_rp,radial_velocity,astrometry_origin,unreliable_astrometry,astrometric_params,tentative_parallax_bias
+380000000000000001,7588,0.05,1,24.40,30.70,2017.5,40.0000,0.0400,1000.0,30.0,-20.0,1.20,7.40,0.80,,AGIS,false,31,-0.020
