@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { leerListado, leerMd5, valor, filasACsv, PRODUCTOS, GRANDES, NSS, enParalelo } from './catalog/descargar_dr4_cdn.js';
 import { cercanas, paresConOrbita, agujerosNegros, resumirVerificacion } from './catalog/revision_dr4_verificacion.js';
+import { caminoHealpix, regionDe, leerTamanos, COLUMNAS, COLUMNAS_VECINOS, unirVecinos, bufferRemoto, limitador, buscador } from './catalog/extraer_dr4_cdn.js';
+import { cargarDr4, revisarBinaria } from './catalog/cruce_dr4.js';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 
 // Tablas chicas de Gaia DR4 bajadas de la copia de archivos de ESA y su cruce con Hoshi. Datos inventados.
 
@@ -97,4 +103,98 @@ test('Agujeros negros: nombre o identificador de candidato, distancia y estrella
   assert.equal(a.hsb, '10');
   assert.equal(b.nombre, 'Gaia-BHOI-001');
   assert.equal(b.d_pc, '');
+});
+
+// Extracción de las filas de G-01 desde los Parquet del CDN (extraer_dr4_cdn.js). Datos inventados salvo los
+// source_id de las regiones, que son de archivos reales de GaiaSource de DR4.
+
+test('Regiones del CDN: el source_id dice en qué píxel del cielo está la fuente', () => {
+  // GaiaSource_0010_001_001.parquet trae 39320700472894464 y 42599654602322304.
+  assert.ok(caminoHealpix(39320700472894464n).startsWith('0010'));
+  assert.equal(caminoHealpix('42599654602322304').length, 13);
+  const regiones = new Set(['000', '0010', '0011', 'B23', 'B231']);
+  assert.equal(regionDe('39320700472894464', regiones), '0010');
+  assert.equal(regionDe('6755287982364824704', regiones), 'B231'); // píxel base 11 → «B»; gana la región más profunda
+  assert.equal(regionDe('6755287982364824704', new Set(['000'])), null);
+  assert.deepEqual(leerTamanos('./data/region=000/sector_001/X_000_001_001.parquet\t250\n./data/region=B332/sector_001/X_B332_001_002.parquet\t7\n\n'), [
+    { relativo: 'data/region=000/sector_001/X_000_001_001.parquet', bytes: 250, region: '000' },
+    { relativo: 'data/region=B332/sector_001/X_B332_001_002.parquet', bytes: 7, region: 'B332' },
+  ]);
+});
+
+test('Mismas columnas que la descarga por TAP (descargar_dr4.py)', () => {
+  const py = fs.readFileSync(new URL('./catalog/descargar_dr4.py', import.meta.url), 'utf8');
+  for (const t of ['gaia_source', 'dr3_neighbourhood', 'nss_two_body_orbit', 'nss_resolved_pair', 'nss_masses']) {
+    const lista = py.match(new RegExp(`"${t}": \\[([^\\]]*)\\]`))[1];
+    assert.deepEqual(COLUMNAS[t], [...lista.matchAll(/"(\w+)"/g)].map(m => m[1]), t);
+  }
+  assert.deepEqual(COLUMNAS.nss_masses_supp, COLUMNAS.nss_masses);
+  assert.equal(COLUMNAS_VECINOS.length, 6 + 31);
+});
+
+test('Vecinos con las columnas de gaia_source unidas, como el LEFT JOIN de la consulta TAP', () => {
+  const vecinos = [
+    { source_id: '50', dr3_source_id: '7', angular_distance: '1.5', probable_match: 'true' },
+    { source_id: '3', dr3_source_id: '7', angular_distance: '90', probable_match: 'false' },
+    { source_id: '2', dr3_source_id: '1', angular_distance: '0.1', probable_match: 'true' },
+  ];
+  const out = unirVecinos(vecinos, [{ source_id: '50', parallax: '10.5', ruwe: '1.1' }]);
+  assert.deepEqual(out.map(f => [f.dr3_source_id, f.source_id]), [['1', '2'], ['7', '3'], ['7', '50']]);
+  assert.deepEqual(Object.keys(out[0]), COLUMNAS_VECINOS);
+  assert.equal(out[2].parallax, '10.5');
+  assert.equal(out[2].probable_match, 'true');
+  assert.equal(out[1].parallax, undefined); // no está en gaia_source: columna vacía en el CSV
+});
+
+test('Lectura por rango HTTP: reintenta los cortes y no acepta el archivo entero', async () => {
+  const datos = Buffer.from('0123456789abcdef');
+  let pedidos = 0;
+  const servidor = http.createServer((req, res) => {
+    pedidos++;
+    if (pedidos === 1) return res.writeHead(503).end();
+    const m = /bytes=(\d+)-(\d+)/.exec(req.headers.range ?? '');
+    if (req.url === '/sin-rango' || !m) return res.writeHead(200).end(datos);
+    res.writeHead(206, { 'Content-Range': `bytes ${m[1]}-${m[2]}/${datos.length}` }).end(datos.subarray(+m[1], +m[2] + 1));
+  });
+  await new Promise(ok => servidor.listen(0, '127.0.0.1', ok));
+  const base = `http://127.0.0.1:${servidor.address().port}`;
+  try {
+    const cuenta = { pedidos: 0, bytes: 0 };
+    const f = bufferRemoto(`${base}/a.parquet`, datos.length, { cuenta, espera: 1 });
+    assert.equal(Buffer.from(await f.slice(4, 8)).toString(), '4567');
+    assert.equal(Buffer.from(await f.slice(12)).toString(), 'cdef');
+    assert.deepEqual(cuenta, { pedidos: 2, bytes: 8 });
+    await assert.rejects(bufferRemoto(`${base}/sin-rango`, datos.length, { espera: 1, intentos: 2 }).slice(0, 4), /HTTP 200/);
+  } finally {
+    servidor.close();
+  }
+});
+
+test('Búsqueda por identificadores: sin repetidos, como texto para el Set y como entero para las páginas', () => {
+  const b = buscador(['5853498713190525696', '7', '7']);
+  assert.deepEqual([...b.conjunto], ['5853498713190525696', '7']);
+  assert.deepEqual(b.filtro, { source_id: { $in: [5853498713190525696n, 7n] } });
+  const par = buscador(['7'], ['source_id', 'source_id_secondary']);
+  assert.deepEqual(par.filtro, { $or: [{ source_id: { $in: [7n] } }, { source_id_secondary: { $in: [7n] } }] });
+});
+
+test('Limitador: nunca más tareas a la vez que las permitidas', async () => {
+  const turno = limitador(2);
+  let activas = 0, maximo = 0;
+  await Promise.all(Array.from({ length: 6 }, () => turno(async () => {
+    maximo = Math.max(maximo, ++activas);
+    await new Promise(ok => setTimeout(ok, 3));
+    activas--;
+  })));
+  assert.equal(maximo, 2);
+});
+
+test('Cruce sin la tabla de Hipparcos de DR4: lo dice, no inventa que el HIP no está', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hoshi-dr4-cdn-'));
+  fs.writeFileSync(path.join(dir, 'dr3_neighbourhood.csv'), `${COLUMNAS_VECINOS.join(',')}\n`);
+  const dr4 = cargarDr4(dir);
+  assert.equal(dr4.hip, null);
+  const r = revisarBinaria({ sistema_hsb: '1', primaria_gaia_dr3: '', primaria_hip: '32349', p_dias: '18300', a_arcsec: '7.5' }, dr4);
+  assert.equal(r.veredicto, 'sin contraparte en DR4');
+  assert.match(r.contraparte, /sin la tabla de Hipparcos de DR4/);
 });

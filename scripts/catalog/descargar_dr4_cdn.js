@@ -28,7 +28,7 @@ import { compressors } from 'hyparquet-compressors';
 export const CDN = 'https://cdn.gea.esac.esa.int/Gaia/gdr4';
 // Lista de archivos (API tipo S3 del mismo almacenamiento; es la que usa la página índice del CDN).
 export const LISTADO = 'https://gaia-dr4.eu-1.cdn77-storage.com/';
-const AGENTE = 'Hoshi-catalog/1.0 (descarga reproducible; node)';
+export const AGENTE = 'Hoshi-catalog/1.0 (descarga reproducible; node)';
 export const PRODUCTOS = {
   bright_source_astrometry: 'Bright_stars/BrightSourceAstrometry',
   nearest_stars_dynamics: 'Performance_verification/NearestStarsDynamics',

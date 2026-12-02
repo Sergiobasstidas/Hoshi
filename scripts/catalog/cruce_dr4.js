@@ -80,6 +80,7 @@ export function contraparte(dr3, vecinos) {
 
 export function contraparteHip(hip, hipDr4) {
   if (!hip) return { fila: null, estado: 'sin HIP' };
+  if (!hipDr4) return { fila: null, estado: 'sin la tabla de Hipparcos de DR4' };
   const filas = hipDr4.filter(f => f.original_ext_source_id === String(hip));
   if (filas.length !== 1) return { fila: null, estado: filas.length ? 'HIP con varias fuentes' : 'HIP sin fuente en DR4' };
   if (num(filas[0].number_of_neighbours) > 1) return { fila: null, estado: `HIP dudoso (${filas[0].number_of_neighbours} vecinos)` };
@@ -126,7 +127,8 @@ export function cargarDr4(dir) {
   const vecinos = leerCsv(path.join(dir, 'dr3_neighbourhood.csv'));
   return {
     vecinos: indexarVecinos(vecinos),
-    hip: leerCsv(path.join(dir, 'hipparcos2_best_neighbour.csv')),
+    // null si no se bajó (no está en la copia de archivos de ESA): no es lo mismo que un HIP sin fuente en DR4.
+    hip: fs.existsSync(path.join(dir, 'hipparcos2_best_neighbour.csv')) ? leerCsv(path.join(dir, 'hipparcos2_best_neighbour.csv')) : null,
     orbitas: agrupar(conSupp(dir, 'nss_two_body_orbit'), 'source_id'),
     pares: conSupp(dir, 'nss_resolved_pair'),
     masas: agrupar(conSupp(dir, 'nss_masses'), 'source_id'),
