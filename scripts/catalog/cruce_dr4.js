@@ -4,7 +4,10 @@
 //
 //  Contraparte DR4 de cada source_id de DR3: la tabla dr3_neighbourhood (ESA pide no suponer que el número se
 //  conserva). Se toma la fila con probable_match; si hay varias, la que conserva el número; si no, «ambigua». Sin
-//  Gaia DR3, la de hipparcos2_best_neighbour de DR4 con un solo vecino.
+//  Gaia DR3, la de hipparcos2_best_neighbour de DR4 con un solo vecino. En las binarias, si DR3 veía una sola fuente
+//  y DR4 separa las dos estrellas (ningún vecino es probable_match), vale el par resuelto de DR4 formado por dos
+//  vecinos que calce con la separación y el ángulo previstos por ORB6 (o el único par, si la órbita no da previsión);
+//  la más brillante en G hace de primaria.
 //
 //  Distancia (D-014: 1/paralaje medida, sin modelos ni la corrección `tentative_parallax_bias`, que solo se anota):
 //  paralaje/error > 10, RUWE < 1,4, G ≥ 4 y astrometría no marcada como poco fiable. Si la RUWE es alta pero DR4
@@ -218,6 +221,24 @@ export function parResuelto(pares, primaria, companera, prev) {
   return null;
 }
 
+// Pareja que DR4 separa donde DR3 veía una sola fuente: { fila, companera, como } o null.
+export function parejaSeparada(dr3, dr4, prev) {
+  const vecinos = dr4.vecinos.get(String(dr3)) ?? [];
+  if (vecinos.length < 2) return null;
+  const porId = new Map(vecinos.map(v => [v.source_id, v]));
+  const pares = dr4.pares.filter(p => porId.has(p.source_id) && porId.has(p.source_id_secondary));
+  const brillo = v => num(v.phot_g_mean_mag) ?? Infinity;
+  const candidatos = [];
+  for (const p of pares) {
+    const [a, b] = [porId.get(p.source_id), porId.get(p.source_id_secondary)];
+    const [fila, companera] = brillo(a) <= brillo(b) ? [a, b] : [b, a];
+    if (!prev) candidatos.push({ fila, companera, como: 'único par resuelto entre los vecinos' });
+    else if (parResuelto([p], fila.source_id, '', prev)) candidatos.push({ fila, companera, como: 'por separación y ángulo previstos' });
+  }
+  if (candidatos.length !== 1 || (!prev && pares.length !== 1)) return null;
+  return candidatos[0];
+}
+
 // q = M2/(M1+M2) de un par con aceleración, o { motivo } si no se puede usar.
 export function fraccionDePar(p, invertido) {
   if (!/^ResolvedPair(Acceleration|Jerk)$/.test(p.solution_type ?? '')) return { motivo: `${p.solution_type}: sin aceleración` };
@@ -240,11 +261,18 @@ const periodoCalza = (pNss, pOrb6) => pNss > 0 && pOrb6 > 0 && Math.abs(pNss - p
 
 export function revisarBinaria(f, dr4) {
   const notas = [];
-  const cp = fuenteDr4(f.primaria_gaia_dr3, f.primaria_hip, dr4);
-  const cc = f.companera_gaia_dr3 ? contraparte(f.companera_gaia_dr3, dr4.vecinos) : { fila: null, estado: '' };
+  const prev = prevision(f);
+  let cp = fuenteDr4(f.primaria_gaia_dr3, f.primaria_hip, dr4);
+  let cc = f.companera_gaia_dr3 ? contraparte(f.companera_gaia_dr3, dr4.vecinos) : { fila: null, estado: '' };
+  if (!cp.fila && f.primaria_gaia_dr3) {
+    const s = parejaSeparada(f.primaria_gaia_dr3, dr4, prev);
+    if (s) {
+      cp = { fila: s.fila, estado: `pareja separada en DR4 (${s.como})` };
+      if (!cc.fila) cc = { fila: s.companera, estado: 'pareja separada en DR4' };
+    }
+  }
   const prim = cp.fila?.source_id ?? '', comp = cc.fila?.source_id ?? '';
   const orbitasPrim = prim ? dr4.orbitas.get(prim) ?? [] : [];
-  const prev = prevision(f);
   const par = prim ? parResuelto(dr4.pares, prim, comp, prev) : null;
 
   // Paralaje del sistema: la de la primaria; si no sirve, la común del par resuelto.

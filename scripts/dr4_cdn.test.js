@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { leerListado, leerMd5, valor, filasACsv, PRODUCTOS, GRANDES, NSS, NSS_EXTRA, VARIABLES, enParalelo } from './catalog/descargar_dr4_cdn.js';
 import { cercanas, paresConOrbita, agujerosNegros, resumirVerificacion } from './catalog/revision_dr4_verificacion.js';
 import { caminoHealpix, regionDe, leerTamanos, COLUMNAS, COLUMNAS_VECINOS, unirVecinos, bufferRemoto, limitador, buscador, MAX_PODA, EXTRAS, clavesDe, Extractor } from './catalog/extraer_dr4_cdn.js';
-import { cargarDr4, revisarBinaria, paralajeDr4 } from './catalog/cruce_dr4.js';
+import { cargarDr4, revisarBinaria, paralajeDr4, parejaSeparada, indexarVecinos, prevision } from './catalog/cruce_dr4.js';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -239,4 +239,34 @@ test('RUWE vacía de DR4: vale si la astrometría es de una solución orbital, s
   assert.equal(conOrbita.plx, 19.8);
   assert.equal(paralajeDr4({ ...g, ruwe: '1.1', astrometry_origin: 'all_source_astrometry' }).fuente, 'gaia_source DR4');
   assert.equal(paralajeDr4({ ...g, ruwe: '1.6', astrometry_origin: 'all_source_astrometry' }).plx, null);
+});
+
+test('Binaria que DR3 veía como una sola fuente y DR4 separa: vale el par que calza con ORB6', () => {
+  const f = { sistema_hsb: '9', wds: '00000+0000', par: 'X 1', componente: 'B', primaria_gaia_dr3: '1000', p_dias: '3652.5',
+    t_mjd: '55000', e: '0.3', a_ua: '20', i: '60', node: '100', w: '40', a_arcsec: '0.4', masa_total: '2', d_hoshi: '50' };
+  const prev = prevision(f);
+  const vecino = (id, g) => ({ source_id: id, dr3_source_id: '1000', probable_match: 'false', parallax: '20', parallax_error: '0.05',
+    ruwe: '', astrometry_origin: 'gaia_source_environment', phot_g_mean_mag: g });
+  const vecinos = indexarVecinos([vecino('2001', '8.0'), vecino('2002', '8.5')]);
+  // Gaia llama primaria a la más débil: el ángulo va girado 180° y la fracción es la de nuestra primaria.
+  const par = { source_id: '2002', source_id_secondary: '2001', solution_type: 'ResolvedPairAcceleration', separation: String(prev.sep),
+    position_angle: String((prev.pa + 180) % 360), fractional_mass_from_acceleration: '0.6', physical_flags: '[false,false,false,true]',
+    parallax: '20', parallax_error: '0.05' };
+  const dr4 = { vecinos, hip: null, orbitas: new Map(), masas: new Map(), pares: [par], hay: true };
+  const r = revisarBinaria(f, dr4);
+  assert.match(r.contraparte, /pareja separada en DR4 \(por separación y ángulo previstos\)/);
+  assert.equal(r.primaria_dr4, '2001');
+  assert.equal(r.companera_dr4, '2002');
+  assert.equal(r.q, 0.4);
+  assert.equal(r.veredicto, 'DR4 permite repartir las masas');
+  assert.match(r.fuente_paralaje, /nss_resolved_pair/);
+  // Un par con otra separación no es el de ORB6.
+  const lejos = { ...dr4, pares: [{ ...par, separation: String(prev.sep * 5) }] };
+  assert.equal(parejaSeparada('1000', lejos, prev), null);
+  assert.equal(revisarBinaria(f, lejos).veredicto, 'sin contraparte en DR4');
+  // Sin elementos para prever: solo si hay un único par entre los vecinos.
+  assert.match(parejaSeparada('1000', dr4, null).como, /único par/);
+  const dos = { ...dr4, vecinos: indexarVecinos([vecino('2001', '8.0'), vecino('2002', '8.5'), vecino('2003', '9')]),
+    pares: [par, { ...par, source_id: '2003' }] };
+  assert.equal(parejaSeparada('1000', dos, null), null);
 });
