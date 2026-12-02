@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { leerListado, leerMd5, valor, filasACsv, PRODUCTOS, GRANDES, NSS, NSS_EXTRA, VARIABLES, enParalelo } from './catalog/descargar_dr4_cdn.js';
-import { cercanas, paresConOrbita, agujerosNegros, resumirVerificacion } from './catalog/revision_dr4_verificacion.js';
+import { cercanas, paresConOrbita, agujerosNegros, resumirVerificacion, planetasConocidos, masaMinima } from './catalog/revision_dr4_verificacion.js';
 import { caminoHealpix, regionDe, leerTamanos, COLUMNAS, COLUMNAS_VECINOS, unirVecinos, bufferRemoto, limitador, buscador, MAX_PODA, EXTRAS, clavesDe, Extractor } from './catalog/extraer_dr4_cdn.js';
 import { cargarDr4, revisarBinaria, paralajeDr4, parejaSeparada, indexarVecinos, prevision } from './catalog/cruce_dr4.js';
 import fs from 'node:fs';
@@ -269,4 +269,54 @@ test('Binaria que DR3 veía como una sola fuente y DR4 separa: vale el par que c
   const dos = { ...dr4, vecinos: indexarVecinos([vecino('2001', '8.0'), vecino('2002', '8.5'), vecino('2003', '9')]),
     pares: [par, { ...par, source_id: '2003' }] };
   assert.equal(parejaSeparada('1000', dos, null), null);
+});
+
+test('Planetas conocidos: Gaia da inclinación y masa real solo si su bamboleo calza con la velocidad radial', () => {
+  const rad = g => String(g * Math.PI / 180);
+  const fila = (id, o) => ({
+    source_id: id, source_name: `Estrella ${id}`, solution_type: 'OrbitalAlternativeExtRvConstrained', fit_bic: '-100',
+    semi_major_axis: '0.2', semi_major_axis_error_p: '0.01', semi_major_axis_error_m: '0.01',
+    inclination: rad(30), inclination_error_p: rad(1), inclination_error_m: rad(1), longitude_node: rad(-30),
+    period: '400', p_rv: '400', param_ids: 'b', m2_lower: '2', m_plan_rv: '1', m_plan_rv_prov: 'Msini', a0_rv: '0.1',
+    k_rv: '28.4329', e_rv: '0', m_star_rv: '1', ...o,
+  });
+  const simples = [
+    fila('1'),
+    fila('1', { solution_type: 'OrbitalAlternativeAccelerationExtRvConstrained', fit_bic: '-50', m2_lower: '9' }),
+    fila('2', { a0_rv: '0.03' }),
+    fila('3', { semi_major_axis_error_p: '0.1', semi_major_axis_error_m: '0.1' }),
+    fila('4', { period: '480' }),
+  ];
+  const multiples = [{
+    ...fila('5'), solution_type: 'OrbitalAlternativeMultipleExtRvConstrained', param_ids1: 'b', param_ids2: 'c', m3_lower: '0.5',
+    semi_major_axis1: '0.2', semi_major_axis1_error_p: '0.01', semi_major_axis1_error_m: '0.01', inclination1: rad(30),
+    inclination1_error_p: rad(1), inclination1_error_m: rad(1), period1: '400', p_rv1: '400', m_plan_rv_prov1: 'Msini', a0_rv1: '0.1',
+    semi_major_axis2: '0.05', semi_major_axis2_error_p: '0.001', semi_major_axis2_error_m: '0.001', inclination2: rad(90),
+    inclination2_error_p: rad(2), inclination2_error_m: rad(2), period2: '1000', p_rv2: '1000', m_plan_rv_prov2: 'Mass', a0_rv2: '0.05',
+  }];
+  const registro = ['1', '2', '3', '4', '5'].map(id => ({ hsb: `h${id}`, gaia_dr3: id, estado: 'activa' }));
+  const hoshi = { systems: ['1', '2', '3', '4', '5'].map(id => ({ i: `h${id}`, h: `Estrella ${id}`,
+    p: [{ n: `Estrella ${id} b`, m: 317.828, mp: 'Msini', inc: 60, s: 'i' }, { n: `Estrella ${id} c`, m: 100, mp: 'Mass', inc: 88, s: '' }] })) };
+  const out = planetasConocidos(simples, multiples, registro, hoshi);
+  const de = (id, letra) => out.find(f => f.source_id === id && f.letra === letra);
+  // La solución de menor BIC; a0·sen 30° = 0,1 = a0_rv: calza, con la masa de DR4 y el nodo llevado a 0–360°.
+  assert.equal(de('1', 'b').veredicto, 'calza');
+  assert.equal(de('1', 'b').masa_dr4_mj, 2);
+  // Masa real con la inclinación de Gaia: la mínima (K = 28,4 m/s, 400 d, 1 M☉: ~1,1 MJ) / sen 30°.
+  assert.ok(Math.abs(de('1', 'b').masa_real_mj / (2 * de('1', 'b').masa_minima_rv_mj) - 1) < 1e-3);
+  assert.ok(Math.abs(masaMinima(28.4329, 365.25, 0, 1) - 1) < 0.002);
+  assert.equal(de('1', 'b').soluciones, 2);
+  assert.equal(de('1', 'b').inclinacion_supuesta, 'sí');
+  assert.equal(de('1', 'b').nodo, 330);
+  assert.equal(de('1', 'b').planeta_hoshi, 'Estrella 1 b');
+  assert.equal(de('2', 'b').veredicto, 'bamboleo mayor que el esperado');
+  assert.equal(de('3', 'b').veredicto, 'bamboleo débil');
+  assert.equal(de('4', 'b').veredicto, 'período distinto');
+  // Dos Keplerianas: la segunda usa m3_lower y, con masa real, se compara a0 sin la inclinación.
+  assert.equal(de('5', 'c').veredicto, 'calza');
+  assert.equal(de('5', 'c').masa_dr4_mj, 0.5);
+  assert.equal(de('5', 'c').planeta_hoshi, 'Estrella 5 c');
+  const r = resumirVerificacion({ cerc: [], pares: [], exo: [], bh: [], brillantes: [], conocidos: out }).planetas_conocidos;
+  assert.equal(r.calzan_en_hoshi, 3);
+  assert.equal(r.con_inclinacion_supuesta, 2);
 });

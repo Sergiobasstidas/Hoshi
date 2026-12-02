@@ -14,6 +14,8 @@
 //  - Candidatos a exoplaneta (gaia_exoplanet_candidates) y binarias con agujero negro (bh_two_body_orbit): cuáles
 //    tienen su estrella en Hoshi (por Gaia).
 //  - Las más brillantes (bright_source_astrometry): búsqueda por posición, como en revision_registro_dr4.js.
+//  - Planetas ya conocidos por velocidad radial (rv_constrained_single/multiple_systems): si el bamboleo que ve Gaia
+//    calza con el de la velocidad radial, la inclinación, el nodo y la masa real de cada planeta de Hoshi.
 // El número de fuente de DR4 se compara con el Gaia DR3 del registro: ESA advierte que puede cambiar, así que una
 // fuente sin coincidencia no es necesariamente una estrella ausente.
 //
@@ -34,6 +36,7 @@ const MODELOS = ['lin', 'acc', 'jrk'];
 // de un par que Hoshi muestra como una sola estrella).
 export const MODELOS_CALZAN = 0.01, SEP_CERCANA_ARCSEC = 10, SEP_CERCANA_MAX_ARCSEC = 60, D_CALZA = 0.2, D_MAX_CERCANA = 60;
 export const PERIODO_CALZA = 0.1, SEMIEJE_CALZA = 0.15, D_MAX_PAR = 200;
+const EXOPLANETAS = './public/data/exoplanets.json';
 
 const aRadec = s => {
   const r = Math.hypot(s.x, s.y, s.z);
@@ -160,6 +163,98 @@ export function agujerosNegros(filas, registro) {
   }));
 }
 
+// ------------------------------------------------------------------ planetas ya conocidos (rv_constrained_*)
+
+// Planetas descubiertos por velocidad radial (período > 100 d, masa > 0,1 MJ) que ESA volvió a ajustar con la
+// astrometría de Gaia, usando la órbita de la velocidad radial como guía. Si Gaia ve el bamboleo de la estrella, da
+// la inclinación y el nodo de la órbita, y con ellos la masa real: m2_lower (m3_lower para la segunda Kepleriana) es la
+// masa con flujo cero de la compañera, que en un planeta es la masa real; depende de la masa de la estrella (m1), que
+// ESA estima con modelos, como las demás masas de planetas. Se usa la solución de menor BIC de cada estrella.
+// Una órbita calza si el semieje del bamboleo (a0) es al menos 5 veces su error, el período no se aparta más de 5 %
+// del de la velocidad radial, la inclinación tiene un error de 10° o menos y a0 calza con el que pide la velocidad
+// radial (a0_rv, que ESA calcula con la masa de la literatura y, si esa masa es mínima, con i = 90°): se compara
+// a0·sen i con masa mínima, o a0 con masa real, entre 0,8 y 1,25 veces. a0·sen i no depende de las masas
+// (K·P·√(1−e²)/2π por la paralaje), así que un bamboleo que no calza delata otra cosa (otra compañera, ruido).
+// El nodo es el ángulo de posición del nodo ascendente (donde la estrella se aleja), desde el norte hacia el este.
+// La masa real que se propone usa solo la inclinación de Gaia: la masa mínima de la velocidad radial (de K, P, e y la
+// masa de la estrella de la misma referencia) dividida por sen i. Así no se mezcla la masa de la estrella de ESA.
+export const BAMBOLEO_SIG_MIN = 5, PERIODO_RV = 0.05, BAMBOLEO_CALZA = 1.25, INCLINACION_ERR_MAX = 10, MASA_ENANA_MJ = 13;
+const MT_POR_MJ = 317.828, MSOL_EN_MJ = 1047.57, K_JUPITER = 28.4329;
+// Masa mínima (MJ) de una órbita de velocidad radial: K en m/s, P en días, masa de la estrella en masas solares.
+export function masaMinima(k, p, e, mEstrella) {
+  if (!(k > 0 && p > 0 && mEstrella > 0) || e === null || !(e >= 0 && e < 1)) return null;
+  const base = k * Math.cbrt(p / 365.25) * Math.sqrt(1 - e * e) / K_JUPITER;
+  let m = base * mEstrella ** (2 / 3);
+  for (let i = 0; i < 3; i++) m = base * (mEstrella + m / MSOL_EN_MJ) ** (2 / 3);
+  return m;
+}
+const grados = v => (v === null ? null : v * 180 / Math.PI);
+const errorMedio = (f, c) => (num(f[`${c}_error_p`]) !== null && num(f[`${c}_error_m`]) !== null ? (num(f[`${c}_error_p`]) + num(f[`${c}_error_m`])) / 2 : null);
+const normalizar = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+// Planetas con órbita de Gaia en una fila: uno en la tabla de sistemas simples; en la de múltiples, la primera
+// Kepleriana o, con el modelo de dos, también la segunda (sufijos 1 y 2).
+function keplerianas(f, multiple) {
+  const rv = k => ({
+    letra: f[`param_ids${k}`], mRv: num(f[`m_plan_rv${k}`]), prov: f[`m_plan_rv_prov${k}`], a0Rv: num(f[`a0_rv${k}`]), pRv: num(f[`p_rv${k}`]),
+    mMin: masaMinima(num(f[`k_rv${k}`]), num(f[`p_rv${k}`]), num(f[`e_rv${k}`]), num(f.m_star_rv)),
+  });
+  if (!multiple) return [{ k: '', m: num(f.m2_lower), ...rv('') }];
+  const ks = /Multiple/.test(f.solution_type) ? ['1', '2'] : ['1'];
+  return ks.map((k, i) => ({ k, m: num(i === 0 ? f.m2_lower : f.m3_lower), ...rv(k) }));
+}
+
+export function veredictoPlaneta({ sig, periodo, pRv, razon, incErr }) {
+  if (!(sig >= BAMBOLEO_SIG_MIN)) return 'bamboleo débil';
+  if (!(periodo > 0 && pRv > 0) || Math.abs(periodo / pRv - 1) > PERIODO_RV) return 'período distinto';
+  if (razon === null) return 'sin bamboleo esperado';
+  if (razon > BAMBOLEO_CALZA) return 'bamboleo mayor que el esperado';
+  if (razon < 1 / BAMBOLEO_CALZA) return 'bamboleo menor que el esperado';
+  if (!(incErr <= INCLINACION_ERR_MAX)) return 'inclinación imprecisa';
+  return 'calza';
+}
+
+export function planetasConocidos(simples, multiples, registro, hoshi) {
+  const gaia = porGaia(registro);
+  const sistemas = new Map(hoshi.systems.map(s => [String(s.i), s]));
+  const porNombre = new Map(hoshi.systems.map(s => [normalizar(s.h), s]));
+  const salida = [];
+  for (const [filas, multiple] of [[simples, false], [multiples, true]]) {
+    const soluciones = new Map(), mejor = new Map();
+    for (const f of filas) {
+      soluciones.set(f.source_id, (soluciones.get(f.source_id) ?? 0) + 1);
+      if (!mejor.has(f.source_id) || num(f.fit_bic) < num(mejor.get(f.source_id).fit_bic)) mejor.set(f.source_id, f);
+    }
+    for (const f of mejor.values()) {
+      const hsb = gaia.get(f.source_id)?.hsb ?? '';
+      const sistema = sistemas.get(hsb) ?? porNombre.get(normalizar(f.source_name));
+      for (const p of keplerianas(f, multiple)) {
+        const k = p.k, a0 = num(f[`semi_major_axis${k}`]), eA0 = errorMedio(f, `semi_major_axis${k}`);
+        const inc = num(f[`inclination${k}`]), eInc = errorMedio(f, `inclination${k}`), periodo = num(f[`period${k}`]);
+        const sig = a0 > 0 && eA0 > 0 ? a0 / eA0 : null;
+        const razon = a0 > 0 && p.a0Rv > 0 && inc !== null ? (p.prov === 'Msini' ? a0 * Math.abs(Math.sin(inc)) : a0) / p.a0Rv : null;
+        const letra = String(p.letra ?? '').trim();
+        const candidatos = letra && sistema ? sistema.p.filter(x => x.n.endsWith(` ${letra}`)) : [];
+        const h = candidatos.length === 1 ? candidatos[0] : null;
+        const nodo = grados(num(f[`longitude_node${k}`]));
+        salida.push({
+          source_id: f.source_id, estrella: f.source_name, letra, hsb: hsb || (sistema ? String(sistema.i) : ''), planeta_hoshi: h?.n ?? '',
+          solucion: f.solution_type.replace(/^OrbitalAlternative/, '').replace(/ExtRvConstrained$/, '') || 'Kepler', soluciones: soluciones.get(f.source_id),
+          a0_mas: red(a0), a0_sobre_error: red(sig, 3), periodo_dias: red(periodo, 6), periodo_rv_dias: red(p.pRv, 6),
+          razon_bamboleo: red(razon, 3), inclinacion: red(grados(inc), 4), inclinacion_error: red(grados(eInc), 2),
+          nodo: nodo === null ? '' : red(((nodo % 360) + 360) % 360, 4),
+          masa_minima_rv_mj: red(p.mMin, 4), masa_real_mj: p.mMin !== null && inc !== null && Math.abs(Math.sin(inc)) > 0 ? red(p.mMin / Math.abs(Math.sin(inc)), 4) : '',
+          masa_dr4_mj: red(p.m, 4), masa_rv_mj: red(p.mRv, 4), masa_rv_tipo: p.prov ?? '',
+          masa_hoshi_mj: h?.m > 0 ? red(h.m / MT_POR_MJ, 4) : '', masa_hoshi_tipo: h?.mp ?? '',
+          inclinacion_hoshi: h?.inc ?? '', inclinacion_supuesta: /[ik]/.test(h?.s ?? '') ? 'sí' : '',
+          veredicto: veredictoPlaneta({ sig, periodo, pRv: p.pRv, razon, incErr: grados(eInc) }),
+        });
+      }
+    }
+  }
+  return salida;
+}
+
 // ------------------------------------------------------------------ resumen y salida
 
 const contar = (filas, f) => {
@@ -170,9 +265,16 @@ const contar = (filas, f) => {
   }
   return Object.fromEntries(Object.entries(c).sort((a, b) => b[1] - a[1]));
 };
+const mediana = v => {
+  const o = v.filter(Number.isFinite).sort((a, b) => a - b);
+  return o.length ? o[Math.floor(o.length / 2)] : null;
+};
 const tramo = c => (c === '' ? '' : Math.abs(c) < 0.01 ? 'cambio < 1 %' : Math.abs(c) < 0.05 ? '1–5 %' : Math.abs(c) <= 0.1 ? '5–10 %' : '> 10 %');
 
-export function resumirVerificacion({ cerc, pares, exo, bh, brillantes }) {
+export function resumirVerificacion({ cerc, pares, exo, bh, brillantes, conocidos = [] }) {
+  const calzan = conocidos.filter(f => f.veredicto === 'calza' && f.planeta_hoshi);
+  const clase = m => (m === '' ? '' : m > MASA_ENANA_MJ ? 'enana marrón' : 'planeta');
+  const cambios = calzan.filter(f => f.masa_hoshi_mj !== '' && f.masa_real_mj !== '').map(f => Math.abs(f.masa_real_mj / f.masa_hoshi_mj - 1));
   return {
     cercanas: {
       fuentes: cerc.length, en_hoshi: contar(cerc, f => (f.hsb !== '' ? f.enlace : 'no está en Hoshi')),
@@ -191,10 +293,19 @@ export function resumirVerificacion({ cerc, pares, exo, bh, brillantes }) {
       en_hoshi: bh.filter(f => f.hsb !== '').map(f => f.nombre),
     },
     brillantes: { filas: brillantes.length, en_hoshi: brillantes.filter(b => b.hsb !== '').length, utiles: brillantes.filter(b => b.util).length },
+    planetas_conocidos: {
+      planetas: conocidos.length, estrellas: new Set(conocidos.map(f => f.source_id)).size,
+      en_hoshi: conocidos.filter(f => f.planeta_hoshi).length, veredicto_en_hoshi: contar(conocidos.filter(f => f.planeta_hoshi), f => f.veredicto),
+      calzan_en_hoshi: calzan.length, con_inclinacion_supuesta: calzan.filter(f => f.inclinacion_supuesta).length,
+      solo_masa_minima: calzan.filter(f => f.masa_hoshi_tipo === 'Msini').length,
+      cambio_masa_mediano: red(mediana(cambios), 2), cambio_masa_mayor_30: cambios.filter(c => c > 0.3).length,
+      cambian_de_clase: calzan.filter(f => f.masa_hoshi_mj !== '' && f.masa_real_mj !== '' && clase(f.masa_hoshi_mj) !== clase(f.masa_real_mj))
+        .map(f => `${f.planeta_hoshi}: ${f.masa_hoshi_mj} → ${f.masa_real_mj} MJ`),
+    },
   };
 }
 
-export function revisarVerificacion({ crudo, salida, registro, fuentes, estrellas }) {
+export function revisarVerificacion({ crudo, salida, registro, fuentes, estrellas, rutaExoplanetas = EXOPLANETAS }) {
   const cdn = t => leerGz(path.join(crudo, 'cdn', `${t}.csv.gz`));
   const binarias = parse(fs.readFileSync(LISTA_BINARIAS, 'utf8'), { columns: true, skip_empty_lines: true });
   const cerc = cercanas(cdn('nearest_stars_dynamics'), { registro, fuentes, estrellas });
@@ -202,6 +313,8 @@ export function revisarVerificacion({ crudo, salida, registro, fuentes, estrella
   const exo = exoplanetas(cdn('gaia_exoplanet_candidates'), registro);
   const bh = agujerosNegros(cdn('bh_two_body_orbit'), registro);
   const brillantes = brillantesEnHoshi(cdn('bright_source_astrometry'), estrellas, fuentes);
+  const conocidos = planetasConocidos(cdn('rv_constrained_single_systems'), cdn('rv_constrained_multiple_systems'), registro,
+    JSON.parse(fs.readFileSync(rutaExoplanetas, 'utf8')));
   fs.mkdirSync(salida, { recursive: true });
   const escribir = (nombre, filas) => {
     if (filas.length) fs.writeFileSync(path.join(salida, nombre), aCsv(Object.keys(filas[0]), filas));
@@ -211,9 +324,10 @@ export function revisarVerificacion({ crudo, salida, registro, fuentes, estrella
   escribir('verificacion_exoplanetas.csv', exo.filter(f => f.hsb !== '' || f.confirmado));
   escribir('verificacion_agujeros_negros.csv', bh);
   escribir('verificacion_brillantes.csv', brillantes);
-  const resumen = resumirVerificacion({ cerc, pares, exo, bh, brillantes });
+  escribir('verificacion_planetas_conocidos.csv', conocidos);
+  const resumen = resumirVerificacion({ cerc, pares, exo, bh, brillantes, conocidos });
   fs.writeFileSync(path.join(salida, 'resumen_verificacion.json'), JSON.stringify(resumen, null, 1) + '\n');
-  return { cerc, pares, exo, bh, brillantes, resumen };
+  return { cerc, pares, exo, bh, brillantes, conocidos, resumen };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
