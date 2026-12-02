@@ -219,8 +219,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const hechos = [];
   for (const tabla of pedidas.length ? pedidas : Object.keys(PRODUCTOS).filter(t => !GRANDES.has(t))) {
     const h = await bajarProducto(tabla, salida, { paralelo, avisar: m => console.log(m) });
-    console.log(`${tabla}: ${h.filas ?? 'solo Parquet:'} filas, ${h.columnas ?? '—'} columnas, ${h.archivos} archivos`
-      + ` (${h.bajados} bajados ahora, ${(h.bytes / 1e9).toFixed(2)} GB)`);
+    const detalle = h.filas === null ? 'solo Parquet' : `${h.filas} filas, ${h.columnas} columnas`;
+    console.log(`${tabla}: ${detalle}, ${h.archivos} archivos (${h.bajados} bajados ahora, ${(h.bytes / 1e9).toFixed(2)} GB)`);
     hechos.push(h);
     escribirFuentes(salida, hechos);
   }

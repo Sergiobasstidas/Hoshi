@@ -15,12 +15,16 @@
 //  contraparte en el cruce. Lo leído de cada archivo se guarda al paso en <salida>/partes/: si se corta, al volver a
 //  correrlo sigue donde quedó. <salida>/FUENTES.md anota archivos, bytes pedidos, filas y fecha.
 //
-// Uso: node scripts/catalog/extraer_dr4_cdn.js [--local data/raw/gaia_dr4/cdn] [--salida data/raw/gaia_dr4/cdn_g01]
-//      [--paralelo 6] [--pedidos 16]
+// Con `planetas`, en cambio, saca las órbitas y masas de las tablas de estrellas no simples para los candidatos a
+// planeta de Gaia (gaia_exoplanet_candidates, bajada con descargar_dr4_cdn.js) a data/raw/gaia_dr4/cdn_planetas/.
+//
+// Uso: node scripts/catalog/extraer_dr4_cdn.js [planetas] [--local data/raw/gaia_dr4/cdn]
+//      [--salida data/raw/gaia_dr4/cdn_g01] [--paralelo 6] [--pedidos 16]
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { parse } from 'csv-parse/sync';
 import { asyncBufferFromFile, parquetMetadataAsync, parquetScan, parquetSchema } from 'hyparquet';
 import { compressors } from 'hyparquet-compressors';
@@ -297,55 +301,80 @@ export class Extractor {
     this.avisar(`gaia_source: ${gaia.length} de ${dr4.length} fuentes, en ${tareas.length} archivos de ${porRegion.size} regiones`);
 
     // 3. Estrellas no simples de esas fuentes.
+    const nss = await this.nssDe(dr4, dirPartes);
+    return { vecinos: unirVecinos(vecinos, gaia), nss, dr3: dr3.length, dr4: dr4.length, gaia: gaia.length };
+  }
+
+  // Estrellas no simples de unas fuentes de DR4 (en los pares resueltos, como primaria o como secundaria).
+  async nssDe(dr4, dirPartes, tablas = NSS) {
     const nss = {};
-    for (const t of NSS) {
+    for (const t of tablas) {
       const busca = buscador(dr4, /resolved_pair/.test(t) ? ['source_id', 'source_id_secondary'] : ['source_id']);
       nss[t] = await this.recorrer(t, PRODUCTOS[t], COLUMNAS[t], busca, dirPartes, await this.archivos(PRODUCTOS[t]));
       this.avisar(`${t}: ${nss[t].length} filas`);
     }
-    return { vecinos: unirVecinos(vecinos, gaia), nss, dr3: dr3.length, dr4: dr4.length, gaia: gaia.length };
+    return nss;
   }
 
-  escribir(r) {
+  // Órbitas y masas de DR4 de los candidatos a planeta de Gaia (sus source_id ya son de DR4).
+  async planetas(ids) {
+    const nss = await this.nssDe(ids, path.join(this.salida, 'partes', sha(ids.join(',')).slice(0, 12)), NSS_PLANETAS);
+    return { nss, ids: ids.length };
+  }
+
+  // Escribe los CSV y <salida>/FUENTES.md. salidas: [{ archivo (o null si va unida a otro), tabla, columnas, filas }].
+  escribir(titulo, descripcion, salidas) {
     fs.mkdirSync(this.salida, { recursive: true });
-    const escritos = [['dr3_neighbourhood.csv', COLUMNAS_VECINOS, r.vecinos], ...NSS.map(t => [`${t}.csv`, COLUMNAS[t], r.nss[t]])];
-    for (const [nombre, columnas, filas] of escritos) fs.writeFileSync(path.join(this.salida, nombre), filasACsv(columnas, filas));
+    for (const x of salidas) if (x.archivo) fs.writeFileSync(path.join(this.salida, x.archivo), filasACsv(x.columnas, x.filas));
     const fecha = new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
     const c = t => this.cuenta[t] ?? { locales: 0, remotos: 0, pedidos: 0, bytes: 0 };
-    const producto = t => (t === 'gaia_source' ? GAIA_SOURCE : PRODUCTOS[t]);
     const lineas = [
-      '# Fuentes de `data/raw/gaia_dr4/cdn_g01`', '',
+      `# Fuentes de \`${titulo}\``, '',
       `Gaia DR4 (ESA/Gaia/DPAC), leída de la copia de archivos de ESA (${this.cdn}) con`
-      + ' `node scripts/catalog/extraer_dr4_cdn.js`, para las listas de G-01'
-      + ` (${r.dr3} source_id de Gaia DR3, ${r.dr4} fuentes de DR4, ${r.gaia} de ellas en gaia_source).`
-      + ' Mismos archivos y columnas que `descargar_dr4.py descargar`; sin hipparcos2_best_neighbour, que no está en el CDN.'
-      + ' Licencia: CC BY-SA 3.0 IGO.', '',
+      + ` \`node scripts/catalog/extraer_dr4_cdn.js\`, ${descripcion} Licencia: CC BY-SA 3.0 IGO.`, '',
       '| Archivo | Producto | Filas | Archivos leídos del disco | Archivos leídos por rango HTTP | Pedidos HTTP | Bytes pedidos | Fecha |',
       '| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |',
-      ...['dr3_neighbourhood', 'gaia_source', ...NSS].map(t => {
-        const filas = t === 'gaia_source' ? r.gaia : t === 'dr3_neighbourhood' ? r.vecinos.length : r.nss[t].length;
-        const nombre = t === 'gaia_source' ? '(unida a dr3_neighbourhood.csv)' : `\`${t}.csv\``;
-        return `| ${nombre} | \`${producto(t)}\` | ${filas} | ${c(t).locales} | ${c(t).remotos} | ${c(t).pedidos} | ${c(t).bytes} | ${fecha} |`;
-      }), '',
-      'Las cuentas de archivos y bytes son las de la última corrida: lo ya leído en corridas anteriores queda en `partes/`.', '',
+      ...salidas.map(x => `| ${x.archivo ? `\`${x.archivo}\`` : x.nota} | \`${x.tabla === 'gaia_source' ? GAIA_SOURCE : PRODUCTOS[x.tabla]}\``
+        + ` | ${x.filas.length ?? x.filas} | ${c(x.tabla).locales} | ${c(x.tabla).remotos} | ${c(x.tabla).pedidos} | ${c(x.tabla).bytes} | ${fecha} |`),
+      '', 'Las cuentas de archivos y bytes son las de la última corrida: lo ya leído en corridas anteriores queda en `partes/`.', '',
     ];
     fs.writeFileSync(path.join(this.salida, 'FUENTES.md'), lineas.join('\n'));
   }
 }
 
+export const NSS_PLANETAS = ['nss_two_body_orbit', 'nss_two_body_orbit_supp', 'nss_masses', 'nss_masses_supp'];
+export const CANDIDATOS_PLANETA = './data/raw/gaia_dr4/cdn/gaia_exoplanet_candidates.csv.gz';
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
   const opcion = (nombre, defecto) => (args.includes(nombre) ? args[args.indexOf(nombre) + 1] : defecto);
+  const planetas = args.includes('planetas');
   const ex = new Extractor({
-    local: opcion('--local', './data/raw/gaia_dr4/cdn'), salida: opcion('--salida', './data/raw/gaia_dr4/cdn_g01'),
+    local: opcion('--local', './data/raw/gaia_dr4/cdn'),
+    salida: opcion('--salida', planetas ? './data/raw/gaia_dr4/cdn_planetas' : './data/raw/gaia_dr4/cdn_g01'),
     paralelo: Number(opcion('--paralelo', 6)), pedidos: Number(opcion('--pedidos', 16)),
     avisar: m => console.log(`${new Date().toISOString().slice(11, 19)} ${m}`),
   });
-  const { dr3, soloHip } = idsDeListas();
-  console.log(`Listas G-01: ${dr3.length} source_id de Gaia DR3; ${soloHip} órbitas con solo número HIP quedan sin cruce`
-    + ' (la tabla de Hipparcos de DR4 no está en el CDN)');
-  const r = await ex.extraer(dr3);
-  ex.escribir(r);
-  const total = Object.values(ex.cuenta).reduce((s, c) => s + c.bytes, 0);
-  console.log(`Listo en ${ex.salida}: ${r.vecinos.length} vecinos, ${r.gaia} con gaia_source; ${(total / 1e9).toFixed(2)} GB pedidos por rango HTTP`);
+  if (planetas) {
+    const ids = [...new Set(parse(zlib.gunzipSync(fs.readFileSync(CANDIDATOS_PLANETA)).toString('utf8'), { columns: true }).map(f => f.source_id))];
+    console.log(`Candidatos a planeta de Gaia DR4: ${ids.length} fuentes`);
+    const r = await ex.planetas(ids);
+    ex.escribir('data/raw/gaia_dr4/cdn_planetas', `para los ${r.ids} candidatos a planeta de \`gaia_exoplanet_candidates\``
+      + ' (órbitas y masas de las tablas de estrellas no simples).', NSS_PLANETAS.map(t => ({ archivo: `${t}.csv`, tabla: t, columnas: COLUMNAS[t], filas: r.nss[t] })));
+    console.log(`Listo en ${ex.salida}: ${NSS_PLANETAS.map(t => `${t} ${r.nss[t].length}`).join(', ')}`);
+  } else {
+    const { dr3, soloHip } = idsDeListas();
+    console.log(`Listas G-01: ${dr3.length} source_id de Gaia DR3; ${soloHip} órbitas con solo número HIP quedan sin cruce`
+      + ' (la tabla de Hipparcos de DR4 no está en el CDN)');
+    const r = await ex.extraer(dr3);
+    ex.escribir('data/raw/gaia_dr4/cdn_g01', `para las listas de G-01 (${r.dr3} source_id de Gaia DR3, ${r.dr4} fuentes de DR4,`
+      + ` ${r.gaia} de ellas en gaia_source). Mismos archivos y columnas que \`descargar_dr4.py descargar\`; sin`
+      + ' hipparcos2_best_neighbour, que no está en el CDN.', [
+      { archivo: 'dr3_neighbourhood.csv', tabla: 'dr3_neighbourhood', columnas: COLUMNAS_VECINOS, filas: r.vecinos },
+      { archivo: null, nota: '(unida a `dr3_neighbourhood.csv`)', tabla: 'gaia_source', filas: { length: r.gaia } },
+      ...NSS.map(t => ({ archivo: `${t}.csv`, tabla: t, columnas: COLUMNAS[t], filas: r.nss[t] })),
+    ]);
+    const total = Object.values(ex.cuenta).reduce((s, c) => s + c.bytes, 0);
+    console.log(`Listo en ${ex.salida}: ${r.vecinos.length} vecinos, ${r.gaia} con gaia_source; ${(total / 1e9).toFixed(2)} GB pedidos por rango HTTP`);
+  }
 }
