@@ -64,6 +64,14 @@ test('Las más brillantes se encuentran en Hoshi por posición (llevada a J2000)
   assert.ok(r.sep_arcsec < 0.1);
   assert.equal(r.util, true);
   assert.equal(r.cambio_d, 0.053);
+  // Sin movimiento propio en DR4: no se lleva a J2000; a 30″ se acepta y gana la más brillante, no la más cercana.
+  const otra = { i: 9, n: 'Compañera', x: 0, y: 10, z: 0.000044, d: 10, m: 3 };
+  const [s] = brillantesEnHoshi([{ source_id: '2', ref_epoch: '2017.5', ra: '90', dec: String(30 / 3600), pmra: '', pmdec: '', parallax: '' }], [...estrellas, otra], fuentes);
+  assert.equal(s.hsb, 7);
+  assert.ok(s.sep_arcsec > 20 && s.sep_arcsec < 40);
+  assert.equal(s.util, false);
+  const [lejos] = brillantesEnHoshi([{ source_id: '3', ref_epoch: '2017.5', ra: '90', dec: String(200 / 3600), pmra: '', pmdec: '' }], estrellas, fuentes);
+  assert.equal(lejos.hsb, '');
 });
 
 test('Revisión del registro con la descarga de ejemplo', () => {

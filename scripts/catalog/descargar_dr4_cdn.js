@@ -9,11 +9,18 @@
 // sin cambiar valores) para leerla como el resto de la descarga. data/raw/gaia_dr4/FUENTES_CDN.md anota producto,
 // archivos, bytes, filas y fecha. Licencia de los datos: CC BY-SA 3.0 IGO.
 //
-// Uso: node scripts/catalog/descargar_dr4_cdn.js [--salida data/raw/gaia_dr4] [tabla ...]   (sin tablas: todas)
+// Tablas grandes (GRANDES: las de estrellas no simples, ~12 GB, y la equivalencia DR3 → DR4, 29 GB): solo se bajan
+// y se comprueban, sin CSV; sirven cuando los servicios TAP están saturados. Se bajan solo si se piden por nombre
+// (`nss` las pide todas las de estrellas no simples).
+//
+// Uso: node scripts/catalog/descargar_dr4_cdn.js [--salida data/raw/gaia_dr4] [--paralelo 4] [tabla ...]
+//      (sin tablas: todas las chicas)
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import zlib from 'node:zlib';
 import { asyncBufferFromFile, parquetReadObjects } from 'hyparquet';
 import { compressors } from 'hyparquet-compressors';
@@ -30,7 +37,16 @@ export const PRODUCTOS = {
   resolved_pair_orbit: 'Performance_verification/ResolvedPairOrbit',
   rv_combined_orbital_solutions: 'Performance_verification/RvCombinedOrbitalSolutions',
   vari_planetary_transit: 'Variability/VariPlanetaryTransit',
+  nss_two_body_orbit: 'Non-single_stars/NssTwoBodyOrbit',
+  nss_two_body_orbit_supp: 'Non-single_stars/NssTwoBodyOrbitSupp',
+  nss_resolved_pair: 'Non-single_stars/NssResolvedPair',
+  nss_resolved_pair_supp: 'Non-single_stars/NssResolvedPairSupp',
+  nss_masses: 'Non-single_stars/NssMasses',
+  nss_masses_supp: 'Non-single_stars/NssMassesSupp',
+  dr3_neighbourhood: 'Cross_match/Dr3Neighbourhood',
 };
+export const NSS = ['nss_two_body_orbit', 'nss_two_body_orbit_supp', 'nss_resolved_pair', 'nss_resolved_pair_supp', 'nss_masses', 'nss_masses_supp'];
+export const GRANDES = new Set([...NSS, 'dr3_neighbourhood']);
 
 // Claves y tamaños de un listado S3 (XML), y la clave desde la que sigue si viene cortado.
 export function leerListado(xml) {
@@ -93,40 +109,80 @@ async function listar(prefijo, base = LISTADO) {
   return archivos;
 }
 
-const md5 = buf => crypto.createHash('md5').update(buf).digest('hex');
+// MD5 de un archivo sin cargarlo entero en memoria.
+async function md5Archivo(ruta) {
+  const h = crypto.createHash('md5');
+  for await (const trozo of fs.createReadStream(ruta)) h.update(trozo);
+  return h.digest('hex');
+}
+
+// Baja un archivo a disco por partes, calculando su MD5 al paso; solo queda con su nombre si el MD5 calza.
+async function bajarArchivo(url, destino, esperado, intentos = 4) {
+  fs.mkdirSync(path.dirname(destino), { recursive: true });
+  let ultimo;
+  for (let i = 0; i < intentos; i++) {
+    try {
+      const r = await fetch(url, { headers: { 'User-Agent': AGENTE }, signal: AbortSignal.timeout(1800000) });
+      if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+      const h = crypto.createHash('md5');
+      await pipeline(Readable.fromWeb(r.body), async function* (fuente) {
+        for await (const trozo of fuente) {
+          h.update(trozo);
+          yield trozo;
+        }
+      }, fs.createWriteStream(destino + '.tmp'));
+      if (h.digest('hex') !== esperado) throw new Error(`MD5 distinto en ${url}`);
+      fs.renameSync(destino + '.tmp', destino);
+      return;
+    } catch (err) {
+      ultimo = err;
+    }
+    await new Promise(ok => setTimeout(ok, 5000 * (i + 1)));
+  }
+  throw ultimo;
+}
+
+// Corre fn sobre cada elemento con a lo más n a la vez.
+export async function enParalelo(elementos, n, fn) {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(n, elementos.length)) }, async () => {
+    while (i < elementos.length) await fn(elementos[i++]);
+  }));
+}
 
 // Baja un producto entero; devuelve lo que se anota en FUENTES_CDN.md.
-export async function bajarProducto(tabla, salida, { cdn = CDN, listado = LISTADO } = {}) {
+export async function bajarProducto(tabla, salida, { cdn = CDN, listado = LISTADO, paralelo = 4, avisar = () => {} } = {}) {
   const producto = PRODUCTOS[tabla];
   const sumas = leerMd5(await pedir(`${cdn}/${producto}/_MD5SUM.txt`, { texto: true }));
   const prefijo = `Gaia/gdr4/${producto}/data/`;
   const archivos = (await listar(prefijo, listado)).filter(a => a.clave.endsWith('.parquet'));
   if (!archivos.length) throw new Error(`${tabla}: el listado de ${prefijo} no trae archivos`);
   const dir = path.join(salida, 'cdn', tabla);
-  let bytes = 0, bajados = 0;
-  const filas = [];
-  let columnas = null;
-  for (const a of archivos) {
+  const rutas = archivos.map(a => {
     const relativo = a.clave.slice(`Gaia/gdr4/${producto}/`.length); // data/...
-    const destino = path.join(dir, relativo);
-    const esperado = sumas[relativo];
-    if (!esperado) throw new Error(`${tabla}: ${relativo} no está en _MD5SUM.txt`);
-    if (!fs.existsSync(destino) || md5(fs.readFileSync(destino)) !== esperado) {
-      const datos = await pedir(`${cdn}/${producto}/${relativo}`);
-      if (md5(datos) !== esperado) throw new Error(`${tabla}: MD5 distinto en ${relativo}`);
-      fs.mkdirSync(path.dirname(destino), { recursive: true });
-      fs.writeFileSync(destino + '.tmp', datos);
-      fs.renameSync(destino + '.tmp', destino);
+    if (!sumas[relativo]) throw new Error(`${tabla}: ${relativo} no está en _MD5SUM.txt`);
+    return { relativo, destino: path.join(dir, relativo), esperado: sumas[relativo] };
+  });
+  let bajados = 0, listos = 0;
+  await enParalelo(rutas, paralelo, async a => {
+    if (!fs.existsSync(a.destino) || await md5Archivo(a.destino) !== a.esperado) {
+      await bajarArchivo(`${cdn}/${producto}/${a.relativo}`, a.destino, a.esperado);
       bajados++;
     }
-    bytes += fs.statSync(destino).size;
-    const leidas = await parquetReadObjects({ file: await asyncBufferFromFile(destino), compressors });
+    if (++listos % 100 === 0) avisar(`${tabla}: ${listos}/${rutas.length} archivos`);
+  });
+  const bytes = rutas.reduce((s, a) => s + fs.statSync(a.destino).size, 0);
+  const hecho = { tabla, producto, archivos: rutas.length, bajados, bytes, filas: null, columnas: null };
+  if (GRANDES.has(tabla)) return hecho;
+  const filas = [];
+  let columnas = null;
+  for (const a of rutas) {
+    const leidas = await parquetReadObjects({ file: await asyncBufferFromFile(a.destino), compressors });
     if (leidas.length && !columnas) columnas = Object.keys(leidas[0]);
     filas.push(...leidas);
   }
-  const csv = path.join(salida, 'cdn', `${tabla}.csv.gz`);
-  fs.writeFileSync(csv, zlib.gzipSync(filasACsv(columnas ?? [], filas)));
-  return { tabla, producto, archivos: archivos.length, bajados, bytes, filas: filas.length, columnas: columnas?.length ?? 0 };
+  fs.writeFileSync(path.join(salida, 'cdn', `${tabla}.csv.gz`), zlib.gzipSync(filasACsv(columnas ?? [], filas)));
+  return { ...hecho, filas: filas.length, columnas: columnas?.length ?? 0 };
 }
 
 export function escribirFuentes(salida, hechos) {
@@ -134,13 +190,14 @@ export function escribirFuentes(salida, hechos) {
   const previas = fs.existsSync(ruta) ? Object.fromEntries([...fs.readFileSync(ruta, 'utf8').matchAll(/^\| `([^`]+)` \|.*$/gm)].map(m => [m[1], m[0]])) : {};
   const fecha = new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
   for (const h of hechos) {
-    previas[h.tabla] = `| \`${h.tabla}\` | \`${CDN}/${h.producto}/\` | ${h.archivos} | ${h.bytes} | ${h.filas} | ${h.columnas} | ${fecha} |`;
+    previas[h.tabla] = `| \`${h.tabla}\` | \`${CDN}/${h.producto}/\` | ${h.archivos} | ${h.bytes} | ${h.filas ?? '—'} | ${h.columnas ?? '—'} | ${fecha} |`;
   }
   const lineas = [
     '# Fuentes de `data/raw/gaia_dr4/cdn`', '',
     'Gaia DR4 (ESA/Gaia/DPAC, publicada el 2 de diciembre de 2026), tablas bajadas enteras de la copia de archivos de'
     + ' ESA con `node scripts/catalog/descargar_dr4_cdn.js`. Cada Parquet se guarda tal cual en `cdn/<tabla>/data/` y se'
-    + ' comprueba con el `_MD5SUM.txt` del producto; `cdn/<tabla>.csv.gz` es la misma tabla en CSV, sin cambiar valores.'
+    + ' comprueba con el `_MD5SUM.txt` del producto; `cdn/<tabla>.csv.gz` es la misma tabla en CSV, sin cambiar valores'
+    + ' (las tablas grandes, con filas y columnas «—», quedan solo en Parquet).'
     + ' Licencia: CC BY-SA 3.0 IGO.', '',
     '| Tabla | Producto | Archivos | Bytes | Filas | Columnas | Descarga |', '| --- | --- | ---: | ---: | ---: | ---: | --- |',
     ...Object.keys(previas).sort().map(k => previas[k]), '',
@@ -150,18 +207,20 @@ export function escribirFuentes(salida, hechos) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
-  const i = args.indexOf('--salida');
-  const salida = i >= 0 ? args[i + 1] : './data/raw/gaia_dr4';
-  const pedidas = args.filter((a, k) => !a.startsWith('--') && (i < 0 || k !== i + 1));
+  const opcion = (nombre, defecto) => (args.includes(nombre) ? args[args.indexOf(nombre) + 1] : defecto);
+  const salida = opcion('--salida', './data/raw/gaia_dr4'), paralelo = Number(opcion('--paralelo', 4));
+  const valores = new Set(['--salida', '--paralelo'].filter(o => args.includes(o)).map(o => args.indexOf(o) + 1));
+  const pedidas = args.filter((a, k) => !a.startsWith('--') && !valores.has(k)).flatMap(t => (t === 'nss' ? NSS : [t]));
   const malas = pedidas.filter(t => !PRODUCTOS[t]);
   if (malas.length) {
     console.error(`Tablas desconocidas: ${malas.join(', ')}. Disponibles: ${Object.keys(PRODUCTOS).join(', ')}`);
     process.exit(2);
   }
   const hechos = [];
-  for (const tabla of pedidas.length ? pedidas : Object.keys(PRODUCTOS)) {
-    const h = await bajarProducto(tabla, salida);
-    console.log(`${tabla}: ${h.filas} filas, ${h.columnas} columnas, ${h.archivos} archivos (${h.bajados} bajados ahora)`);
+  for (const tabla of pedidas.length ? pedidas : Object.keys(PRODUCTOS).filter(t => !GRANDES.has(t))) {
+    const h = await bajarProducto(tabla, salida, { paralelo, avisar: m => console.log(m) });
+    console.log(`${tabla}: ${h.filas ?? 'solo Parquet:'} filas, ${h.columnas ?? '—'} columnas, ${h.archivos} archivos`
+      + ` (${h.bajados} bajados ahora, ${(h.bytes / 1e9).toFixed(2)} GB)`);
     hechos.push(h);
     escribirFuentes(salida, hechos);
   }

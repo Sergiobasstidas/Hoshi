@@ -7,9 +7,10 @@
 //    aceleración y con tirón). La distancia de DR4 solo se propone si los tres dan lo mismo (±1 %), es decir, si la
 //    estrella no tiene una compañera que la mueva. Se busca en Hoshi por su Gaia DR3 y, si no, por posición (10″, o
 //    60″ si la distancia también calza).
-//  - Órbitas de pares resueltos (resolved_pair_orbit): se buscan en las binarias de Hoshi que hoy se dibujan con una
-//    sola elipse (G-01) por el Gaia de la primaria o de la compañera; si el período y el semieje calzan con ORB6
-//    (±10 % y ±15 %), las masas de DR4 permitirían dibujar las dos estrellas alrededor del centro de masas.
+//  - Órbitas de pares resueltos (resolved_pair_orbit): se buscan en Hoshi por el Gaia de la primaria o de la
+//    compañera y, si no, por posición (como las más cercanas). Si el par es una de las binarias que hoy se dibujan con
+//    una sola elipse (G-01) y el período y el semieje calzan con ORB6 (±10 % y ±15 %), las masas de DR4 permitirían
+//    dibujar las dos estrellas alrededor del centro de masas.
 //  - Candidatos a exoplaneta (gaia_exoplanet_candidates) y binarias con agujero negro (bh_two_body_orbit): cuáles
 //    tienen su estrella en Hoshi (por Gaia).
 //  - Las más brillantes (bright_source_astrometry): búsqueda por posición, como en revision_registro_dr4.js.
@@ -32,7 +33,7 @@ const MODELOS = ['lin', 'acc', 'jrk'];
 // Enlace por posición: hasta 10″, o hasta 60″ si la distancia de Hoshi calza ±20 % (posición de otra época o
 // de un par que Hoshi muestra como una sola estrella).
 export const MODELOS_CALZAN = 0.01, SEP_CERCANA_ARCSEC = 10, SEP_CERCANA_MAX_ARCSEC = 60, D_CALZA = 0.2, D_MAX_CERCANA = 60;
-export const PERIODO_CALZA = 0.1, SEMIEJE_CALZA = 0.15;
+export const PERIODO_CALZA = 0.1, SEMIEJE_CALZA = 0.15, D_MAX_PAR = 200;
 
 const aRadec = s => {
   const r = Math.hypot(s.x, s.y, s.z);
@@ -48,13 +49,26 @@ const aJ2000 = f => {
   return { ra: num(f.ra) + (num(f.pmra) ?? 0) * anos / 3.6e6 / Math.cos(dec * Math.PI / 180), dec: dec + (num(f.pmdec) ?? 0) * anos / 3.6e6 };
 };
 const porGaia = registro => new Map(registro.filter(r => r.gaia_dr3 && r.estado === 'activa').map(r => [r.gaia_dr3, r]));
+const candidatasHasta = (estrellas, dMax) => estrellas.filter(s => s.d > 0 && s.d < dMax).map(s => ({ s, pos: aRadec(s) }));
+// La estrella de Hoshi más cercana en el cielo a f (llevada a J2000): hasta 10″, o hasta 60″ si su distancia calza
+// ±20 % con dRef.
+function porPosicion(f, candidatas, dRef) {
+  const pos = aJ2000(f);
+  let mejor = null;
+  for (const c of candidatas) {
+    const x = sepArcsec(pos, c.pos);
+    const vale = x <= SEP_CERCANA_ARCSEC || (x <= SEP_CERCANA_MAX_ARCSEC && dRef > 0 && Math.abs(c.s.d - dRef) / dRef <= D_CALZA);
+    if (vale && (!mejor || x < mejor.sep)) mejor = { s: c.s, sep: x };
+  }
+  return mejor;
+}
 
 // ------------------------------------------------------------------ estrellas más cercanas
 
 export function cercanas(filas, { registro, fuentes, estrellas }) {
   const gaia = porGaia(registro);
   const porHsb = new Map(estrellas.map(s => [String(s.i), s]));
-  const candidatas = estrellas.filter(s => s.d > 0 && s.d < D_MAX_CERCANA).map(s => ({ s, pos: aRadec(s) }));
+  const candidatas = candidatasHasta(estrellas, D_MAX_CERCANA);
   const porFuente = new Map();
   for (const f of filas) {
     if (!porFuente.has(f.source_id)) porFuente.set(f.source_id, {});
@@ -74,16 +88,8 @@ export function cercanas(filas, { registro, fuentes, estrellas }) {
       s = porHsb.get(r.hsb);
       como = 'Gaia DR3';
     } else {
-      const pos = aJ2000(base), dRef = num(base.distance_pc);
-      for (const c of candidatas) {
-        const x = sepArcsec(pos, c.pos);
-        const vale = x <= SEP_CERCANA_ARCSEC || (x <= SEP_CERCANA_MAX_ARCSEC && dRef > 0 && Math.abs(c.s.d - dRef) / dRef <= D_CALZA);
-        if (vale && (sep === null || x < sep)) {
-          s = c.s;
-          sep = x;
-        }
-      }
-      if (s) como = 'posición';
+      const p = porPosicion(base, candidatas, num(base.distance_pc));
+      if (p) [s, sep, como] = [p.s, p.sep, 'posición'];
     }
     const calzan = dispersion !== null && dispersion < MODELOS_CALZAN;
     const dDr4 = calzan ? d.lin ?? mediana : null;
@@ -102,23 +108,31 @@ export function cercanas(filas, { registro, fuentes, estrellas }) {
 
 // ------------------------------------------------------------------ órbitas de pares resueltos
 
-export function paresConOrbita(filas, binarias, registro) {
+export function paresConOrbita(filas, binarias, registro, estrellas = []) {
   const gaia = porGaia(registro);
-  const porId = new Map();
+  const porId = new Map(), porHsb = new Map();
   for (const b of binarias) {
     for (const k of ['primaria_gaia_dr3', 'companera_gaia_dr3']) if (b[k]) porId.set(b[k], b);
+    for (const k of ['primaria_hsb', 'companera_hsb']) if (b[k]) porHsb.set(b[k], b);
   }
+  const candidatas = candidatasHasta(estrellas, D_MAX_PAR);
   return filas.map(f => {
-    const b = porId.get(f.source_id) ?? porId.get(f.source_id_secondary);
     const r = gaia.get(f.source_id) ?? gaia.get(f.source_id_secondary);
+    let hsb = r?.hsb ?? '', enlace = r ? 'Gaia DR3' : '', sep = null;
+    let b = porId.get(f.source_id) ?? porId.get(f.source_id_secondary) ?? porHsb.get(hsb);
+    if (!b && !r) {
+      const p = porPosicion(f, candidatas, num(f.parallax) > 0 ? 1000 / num(f.parallax) : null);
+      if (p) [hsb, enlace, sep, b] = [String(p.s.i), 'posición', p.sep, porHsb.get(String(p.s.i))];
+    }
+    if (b && !hsb) [hsb, enlace] = [b.primaria_hsb, 'Gaia DR3'];
     const pDr4 = num(f.period), aDr4 = num(f.semi_major_axis) / 1000; // días, segundos de arco
-    let veredicto = b ? '' : r ? 'en Hoshi, no en G-01' : 'no está en Hoshi (por Gaia)';
+    let veredicto = b ? '' : hsb ? 'en Hoshi, no en G-01' : 'no está en Hoshi';
     if (b) {
       const dp = Math.abs(pDr4 - num(b.p_dias)) / num(b.p_dias), da = Math.abs(aDr4 - num(b.a_arcsec)) / num(b.a_arcsec);
       veredicto = dp <= PERIODO_CALZA && da <= SEMIEJE_CALZA ? 'calza con ORB6: DR4 reparte las masas' : 'otra órbita que la de ORB6';
     }
     return {
-      source_id: f.source_id, source_id_secundaria: f.source_id_secondary, hsb: r?.hsb ?? '', wds: b?.wds ?? '', par: b?.par ?? '',
+      source_id: f.source_id, source_id_secundaria: f.source_id_secondary, hsb, enlace, sep_arcsec: red(sep, 2), wds: b?.wds ?? '', par: b?.par ?? '',
       p_orb6_dias: b?.p_dias ?? '', p_dr4_dias: red(pDr4, 6), a_orb6_arcsec: b?.a_arcsec ?? '', a_dr4_arcsec: red(aDr4, 5),
       e_orb6: b?.e ?? '', e_dr4: red(num(f.eccentricity), 3), m1_dr4: red(num(f.mass_primary), 3), m2_dr4: red(num(f.mass_secondary), 3),
       q_dr4: red(num(f.mass_ratio), 3), marcas: (f.flag ?? '').trim(), veredicto,
@@ -184,7 +198,7 @@ export function revisarVerificacion({ crudo, salida, registro, fuentes, estrella
   const cdn = t => leerGz(path.join(crudo, 'cdn', `${t}.csv.gz`));
   const binarias = parse(fs.readFileSync(LISTA_BINARIAS, 'utf8'), { columns: true, skip_empty_lines: true });
   const cerc = cercanas(cdn('nearest_stars_dynamics'), { registro, fuentes, estrellas });
-  const pares = paresConOrbita(cdn('resolved_pair_orbit'), binarias, registro);
+  const pares = paresConOrbita(cdn('resolved_pair_orbit'), binarias, registro, estrellas);
   const exo = exoplanetas(cdn('gaia_exoplanet_candidates'), registro);
   const bh = agujerosNegros(cdn('bh_two_body_orbit'), registro);
   const brillantes = brillantesEnHoshi(cdn('bright_source_astrometry'), estrellas, fuentes);

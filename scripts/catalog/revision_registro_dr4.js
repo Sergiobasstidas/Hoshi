@@ -31,7 +31,9 @@ const SISTEMAS = './data/processed/star_systems.json';
 const ESTRELLAS = './data/processed/stars_15pc.json';
 const FUENTE_GAIA = 'Gaia DR3';
 // Brillo aparente máximo para buscar una de las estrellas más brillantes en Hoshi, y distancia máxima en el cielo.
-const V_BRILLANTE = 4.5, SEP_BRILLANTE_ARCSEC = 5;
+// Varias de esas estrellas vienen en DR4 sin movimiento propio (solo posición en 2017,5): no se pueden llevar a J2000
+// y en 17,5 años algunas se movieron hasta ~40″ (Arturo), así que se busca más lejos y gana la más brillante.
+const V_BRILLANTE = 4.5, SEP_BRILLANTE_ARCSEC = 5, SEP_SIN_MOVIMIENTO_ARCSEC = 90;
 
 const num = v => (v === undefined || v === null || v === '' ? null : Number(v));
 const red = (v, d = 4) => (v === null || v === undefined || !Number.isFinite(v) ? '' : +v.toPrecision(d));
@@ -139,15 +141,18 @@ const sepArcsec = (a, b) => {
 
 // Cada fila de bright_source_astrometry con la estrella de Hoshi a menos de 5″ (su posición llevada a J2000).
 export function brillantesEnHoshi(brillantes, estrellas, fuentes) {
-  const candidatas = estrellas.filter(s => s.d > 0 && Number.isFinite(s.m) && s.m + 5 * Math.log10(s.d / 10) < V_BRILLANTE)
-    .map(s => ({ s, pos: aRadec(s) }));
+  const candidatas = estrellas.filter(s => s.d > 0 && Number.isFinite(s.m))
+    .map(s => ({ s, pos: aRadec(s), v: s.m + 5 * Math.log10(s.d / 10) })).filter(c => c.v < V_BRILLANTE);
   return brillantes.map(b => {
     const epoca = num(b.ref_epoch) ?? 2017.5, dec = num(b.dec), anos = 2000 - epoca;
+    const conMovimiento = num(b.pmra) !== null && num(b.pmdec) !== null;
     const j2000 = { ra: num(b.ra) + (num(b.pmra) ?? 0) * anos / 3.6e6 / Math.cos(dec * Math.PI / 180), dec: dec + (num(b.pmdec) ?? 0) * anos / 3.6e6 };
+    const radio = conMovimiento ? SEP_BRILLANTE_ARCSEC : SEP_SIN_MOVIMIENTO_ARCSEC;
     let mejor = null;
     for (const c of candidatas) {
       const sep = sepArcsec(j2000, c.pos);
-      if (sep <= SEP_BRILLANTE_ARCSEC && (!mejor || sep < mejor.sep)) mejor = { ...c, sep };
+      if (sep > radio) continue;
+      if (!mejor || (conMovimiento ? sep < mejor.sep : c.v < mejor.v)) mejor = { ...c, sep };
     }
     const plx = num(b.parallax), err = num(b.parallax_error);
     const f = mejor ? fuentes.get(String(mejor.s.i)) : null;

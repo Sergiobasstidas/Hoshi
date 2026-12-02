@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { leerListado, leerMd5, valor, filasACsv, PRODUCTOS } from './catalog/descargar_dr4_cdn.js';
+import { leerListado, leerMd5, valor, filasACsv, PRODUCTOS, GRANDES, NSS, enParalelo } from './catalog/descargar_dr4_cdn.js';
 import { cercanas, paresConOrbita, agujerosNegros, resumirVerificacion } from './catalog/revision_dr4_verificacion.js';
 
 // Tablas chicas de Gaia DR4 bajadas de la copia de archivos de ESA y su cruce con Hoshi. Datos inventados.
@@ -13,6 +13,21 @@ test('Listado del CDN: claves, tamaños y continuación', () => {
   assert.equal(leerListado(xml.replace('true', 'false')).sigue, null);
   assert.deepEqual(leerMd5('1a6477e3db5dc2392c6154ec4b564ed2  ./data/region=000/x.parquet\n'), { 'data/region=000/x.parquet': '1a6477e3db5dc2392c6154ec4b564ed2' });
   assert.ok(Object.values(PRODUCTOS).every(p => /^[A-Z][\w-]+\/[A-Z]\w+$/.test(p)));
+});
+
+test('Tablas grandes: solo por nombre y de a varias a la vez', async () => {
+  assert.ok(NSS.every(t => PRODUCTOS[t] && GRANDES.has(t)));
+  assert.ok(GRANDES.has('dr3_neighbourhood') && !GRANDES.has('bright_source_astrometry'));
+  let activas = 0, maximo = 0;
+  const hechas = [];
+  await enParalelo([1, 2, 3, 4, 5, 6, 7], 3, async x => {
+    maximo = Math.max(maximo, ++activas);
+    await new Promise(ok => setTimeout(ok, 5));
+    hechas.push(x);
+    activas--;
+  });
+  assert.equal(maximo, 3);
+  assert.deepEqual(hechas.sort(), [1, 2, 3, 4, 5, 6, 7]);
 });
 
 test('Parquet a CSV sin perder enteros grandes ni romper listas', () => {
@@ -60,7 +75,16 @@ test('Órbitas de pares: calza con ORB6 solo si período y semieje coinciden', (
   const [b] = paresConOrbita([{ ...orbita, period: '2000' }], binarias, REGISTRO);
   assert.equal(b.veredicto, 'otra órbita que la de ORB6');
   const [c] = paresConOrbita([{ ...orbita, source_id: '555' }], binarias, REGISTRO);
-  assert.equal(c.veredicto, 'no está en Hoshi (por Gaia)');
+  assert.equal(c.veredicto, 'no está en Hoshi');
+  // Sin Gaia en el registro: por posición. «Otra» (HSB 11) está a 5 pc en RA 0°, Dec 0°.
+  const lejos = { ...orbita, source_id: '555', ref_epoch: '2017.5', ra: '0', dec: String(3 / 3600), pmra: '0', pmdec: '0', parallax: '200' };
+  const [d] = paresConOrbita([lejos], binarias, REGISTRO, ESTRELLAS);
+  assert.equal(d.hsb, '11');
+  assert.equal(d.enlace, 'posición');
+  assert.equal(d.veredicto, 'en Hoshi, no en G-01');
+  const [e] = paresConOrbita([lejos], [{ ...binarias[0], primaria_gaia_dr3: '', primaria_hsb: '11' }], REGISTRO, ESTRELLAS);
+  assert.equal(e.veredicto, 'calza con ORB6: DR4 reparte las masas');
+  assert.equal(paresConOrbita([{ ...lejos, dec: String(40 / 3600), parallax: '50' }], binarias, REGISTRO, ESTRELLAS)[0].veredicto, 'no está en Hoshi');
 });
 
 test('Agujeros negros: nombre o identificador de candidato, distancia y estrella de Hoshi', () => {
