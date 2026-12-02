@@ -219,7 +219,9 @@ export function cargarRegistroDr4(crudo) {
       masas: agrupar(conSupp(dir, 'nss_masses'), 'source_id'),
     },
     vari: { clases: agrupar(leerCsv(path.join(dir, 'vari_classifier_result.csv')), 'source_id'), tablas },
-    brillantes: leerCsv(path.join(crudo, 'bright_source_astrometry.csv')),
+    // La de TAP (paso brillantes) o, si no está, la copia entera del CDN de ESA (descargar_dr4_cdn.js).
+    brillantes: fs.existsSync(path.join(crudo, 'bright_source_astrometry.csv'))
+      ? leerCsv(path.join(crudo, 'bright_source_astrometry.csv')) : leerGz(path.join(crudo, 'cdn', 'bright_source_astrometry.csv.gz')),
   };
 }
 
