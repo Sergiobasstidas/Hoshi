@@ -20,6 +20,9 @@ test('Paralaje útil con la regla de fusion.js y veredicto de distancia', () => 
   assert.equal(paralajeUtil({ ...g, unreliable_astrometry: 'true' }).util, false);
   assert.match(paralajeUtil({ ...g, ruwe: '2.1' }).motivo, /RUWE/);
   assert.equal(paralajeUtil({ ...g, ruwe: '2.1' }).util, true);
+  // RUWE vacía (DR4): se anota como una alta, salvo que la astrometría sea de una solución orbital.
+  assert.match(paralajeUtil({ ...g, ruwe: '', astrometry_origin: 'gaia_source_environment' }).motivo, /sin RUWE.*cede/);
+  assert.equal(paralajeUtil({ ...g, ruwe: '', astrometry_origin: 'nss_two_body_orbit' }).motivo, '');
   const p = paralajeUtil(g); // 10 pc
   assert.equal(veredictoDistancia(10.05, 'Gaia DR3', p), 'DR4 confirma (cambio < 1 %)');
   assert.equal(veredictoDistancia(10.3, 'Gaia DR3', p), 'DR4 ajusta 1–5 %');

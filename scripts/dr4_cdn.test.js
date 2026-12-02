@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { leerListado, leerMd5, valor, filasACsv, PRODUCTOS, GRANDES, NSS, NSS_EXTRA, VARIABLES, enParalelo } from './catalog/descargar_dr4_cdn.js';
 import { cercanas, paresConOrbita, agujerosNegros, resumirVerificacion } from './catalog/revision_dr4_verificacion.js';
 import { caminoHealpix, regionDe, leerTamanos, COLUMNAS, COLUMNAS_VECINOS, unirVecinos, bufferRemoto, limitador, buscador, MAX_PODA, EXTRAS, clavesDe, Extractor } from './catalog/extraer_dr4_cdn.js';
-import { cargarDr4, revisarBinaria } from './catalog/cruce_dr4.js';
+import { cargarDr4, revisarBinaria, paralajeDr4 } from './catalog/cruce_dr4.js';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -220,4 +220,23 @@ test('Tablas extra: se leen solo si están bajadas enteras, y los pares por cual
   assert.equal(ex.completa('optical_pair', [{ relativo, bytes: 3 }, { relativo: 'data/region=001/sector_001/B.parquet', bytes: 3 }]), false);
   assert.equal(new Extractor({ local: null }).completa('optical_pair', [{ relativo, bytes: 3 }]), false);
   fs.rmSync(local, { recursive: true });
+});
+
+test('RUWE vacía de DR4: vale si la astrometría es de una solución orbital, si no no se usa', () => {
+  const g = { parallax: '20', parallax_error: '0.1', phot_g_mean_mag: '9', ruwe: '', unreliable_astrometry: '' };
+  const orbital = paralajeDr4({ ...g, astrometry_origin: 'nss_two_body_orbit' });
+  assert.equal(orbital.plx, 20);
+  assert.match(orbital.fuente, /nss_two_body_orbit/);
+  assert.equal(paralajeDr4({ ...g, astrometry_origin: 'nss_multiple_orbits' }).plx, 20);
+  for (const origen of ['gaia_source_environment', 'crowded_field_source', 'nss_acceleration_astro', 'nss_vim_fl', '']) {
+    const p = paralajeDr4({ ...g, astrometry_origin: origen });
+    assert.equal(p.plx, null, origen);
+    assert.match(p.motivo, /sin RUWE/);
+  }
+  // Una solución orbital publicada aparte sigue sirviendo como antes.
+  const conOrbita = paralajeDr4({ ...g, astrometry_origin: 'gaia_source_environment' },
+    [{ solution_type: 'Orbital', parallax: '19.8', parallax_error: '0.2' }]);
+  assert.equal(conOrbita.plx, 19.8);
+  assert.equal(paralajeDr4({ ...g, ruwe: '1.1', astrometry_origin: 'all_source_astrometry' }).fuente, 'gaia_source DR4');
+  assert.equal(paralajeDr4({ ...g, ruwe: '1.6', astrometry_origin: 'all_source_astrometry' }).plx, null);
 });

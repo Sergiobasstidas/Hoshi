@@ -8,6 +8,7 @@
 //
 // Distancia con la misma regla que fusion.js (D-014): 1/paralaje con error ≤ 10 %, G ≥ 4 y astrometría no marcada
 // como poco fiable; con RUWE ≥ 1,4 se anota, porque en fusion.js esa paralaje cede si Hipparcos o CNS5 no calzan.
+// Igual con la RUWE vacía de DR4 cuando la astrometría no sale de una solución orbital (ver cruce_dr4.js).
 // Las estrellas con gaia_revisar en el registro no se miran (fusion.js tampoco usa ese Gaia).
 // Variabilidad: la clase de DR4 y, si la tabla de su tipo la trae, el período y la amplitud en G.
 // Binarias: tipos de solución de las tablas de estrellas no simples (con las suplementarias) y si la órbita trae la
@@ -21,7 +22,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { parse } from 'csv-parse/sync';
 import { aCsv, DIR_DR4 } from './dr4_listas.js';
-import { contraparte, indexarVecinos, verdadero, leerCsv } from './cruce_dr4.js';
+import { contraparte, indexarVecinos, verdadero, leerCsv, ORIGEN_ORBITAL } from './cruce_dr4.js';
 import { ERROR_PARALAJE_MAX, G_SATURA, RUWE_MAX } from './fusion.js';
 
 const REGISTRO = './data/catalog/hsb_registro.csv';
@@ -66,6 +67,10 @@ export function paralajeUtil(g) {
   if (G === null || G < G_SATURA) fallos.push(`G ${G ?? 'sin dato'} < ${G_SATURA}`);
   if (verdadero(g.unreliable_astrometry)) fallos.push('astrometría marcada poco fiable');
   if (fallos.length) return { plx, err, util: false, motivo: fallos.join('; ') };
+  const origen = g.astrometry_origin || '';
+  if (ruwe === null && !ORIGEN_ORBITAL.has(origen)) {
+    return { plx, err, util: true, motivo: `sin RUWE (astrometría de ${origen || 'origen sin dato'}): cede si Hipparcos o CNS5 no calzan` };
+  }
   return { plx, err, util: true, motivo: ruwe >= RUWE_MAX ? `RUWE ${ruwe} ≥ ${RUWE_MAX}: cede si Hipparcos o CNS5 no calzan` : '' };
 }
 

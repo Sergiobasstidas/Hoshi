@@ -9,6 +9,9 @@
 //  Distancia (D-014: 1/paralaje medida, sin modelos ni la corrección `tentative_parallax_bias`, que solo se anota):
 //  paralaje/error > 10, RUWE < 1,4, G ≥ 4 y astrometría no marcada como poco fiable. Si la RUWE es alta pero DR4
 //  publica una solución orbital (nss_two_body_orbit, tipo Orbital*) con paralaje/error > 10, vale esa paralaje.
+//  DR4 deja la RUWE vacía cuando la astrometría de gaia_source no sale del ajuste de estrella simple
+//  (`astrometry_origin`): si sale de una solución orbital (nss_two_body_orbit, nss_multiple_orbits) vale; si sale de
+//  otra (entorno, campo denso, aceleración sin «jerk», VIM), sin RUWE no hay cómo comprobar el ajuste y no se usa.
 //
 //  Binarias: masa total dinámica a³/P² con el semieje de ORB6 en segundos de arco y la paralaje de DR4. Reparto de
 //  masas solo con medidas dinámicas de DR4, por orden:
@@ -89,23 +92,31 @@ export function contraparteHip(hip, hipDr4) {
 
 // ------------------------------------------------------------------ paralaje
 
+// Orígenes de la astrometría de gaia_source DR4 que ya son una solución orbital (ahí la RUWE viene vacía).
+export const ORIGEN_ORBITAL = new Set(['nss_two_body_orbit', 'nss_multiple_orbits']);
+
 // { plx, err, fuente, motivo } con la mejor paralaje medida de una fuente DR4 (o motivo si no hay).
 export function paralajeDr4(g, orbitas = []) {
   if (!g) return { plx: null, motivo: 'sin contraparte' };
   const plx = num(g.parallax), err = num(g.parallax_error), G = num(g.phot_g_mean_mag), ruwe = num(g.ruwe);
+  const origen = g.astrometry_origin || '';
   const fallos = [];
   if (!(plx > 0 && err > 0)) fallos.push('sin paralaje');
   else if (!(plx / err > SNR_MIN)) fallos.push(`paralaje/error ${(plx / err).toFixed(1)} ≤ ${SNR_MIN}`);
   if (G === null || G < G_MIN) fallos.push(`G ${G ?? 'sin dato'} < ${G_MIN}`);
   if (verdadero(g.unreliable_astrometry)) fallos.push('astrometría marcada poco fiable');
-  const soloRuwe = fallos.length === 0 && !(ruwe < RUWE_MAX);
+  if (fallos.length === 0 && ruwe === null && ORIGEN_ORBITAL.has(origen)) {
+    return { plx, err, fuente: `gaia_source DR4 (astrometría de ${origen})`, motivo: '' };
+  }
+  // null < 1.4 da true en JavaScript: una RUWE vacía no pasa por buena.
+  const soloRuwe = fallos.length === 0 && !(ruwe !== null && ruwe < RUWE_MAX);
   if (fallos.length === 0 && !soloRuwe) return { plx, err, fuente: 'gaia_source DR4', motivo: '' };
   // Con RUWE alta, una solución orbital de DR4 ya modela la binaria y da su propia paralaje.
   const orbital = orbitas.find(o => /^orbital/i.test(o.solution_type ?? '') && num(o.parallax) > 0 && num(o.parallax) / num(o.parallax_error) > SNR_MIN);
   if (orbital && !(G === null || G < G_MIN)) {
     return { plx: num(orbital.parallax), err: num(orbital.parallax_error), fuente: `nss_two_body_orbit DR4 (${orbital.solution_type})`, motivo: '' };
   }
-  if (soloRuwe) fallos.push(`RUWE ${ruwe ?? 'sin dato'} ≥ ${RUWE_MAX}`);
+  if (soloRuwe) fallos.push(ruwe === null ? `sin RUWE (astrometría de ${origen || 'origen sin dato'})` : `RUWE ${ruwe} ≥ ${RUWE_MAX}`);
   return { plx: null, motivo: fallos.join('; ') };
 }
 
