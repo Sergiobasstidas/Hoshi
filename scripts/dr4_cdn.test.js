@@ -239,6 +239,24 @@ test('RUWE vacía de DR4: vale si la astrometría es de una solución orbital, s
   assert.equal(conOrbita.plx, 19.8);
   assert.equal(paralajeDr4({ ...g, ruwe: '1.1', astrometry_origin: 'all_source_astrometry' }).fuente, 'gaia_source DR4');
   assert.equal(paralajeDr4({ ...g, ruwe: '1.6', astrometry_origin: 'all_source_astrometry' }).plx, null);
+  // Con RUWE alta también sirve una órbita astrométrica combinada con velocidad radial; una solo espectroscópica no.
+  const alta = { ...g, ruwe: '3', astrometry_origin: 'all_source_astrometry' };
+  assert.equal(paralajeDr4(alta, [{ solution_type: 'AstroSpectroSB1', parallax: '19.9', parallax_error: '0.1' }]).plx, 19.9);
+  assert.equal(paralajeDr4(alta, [{ solution_type: 'SB1', parallax: '19.9', parallax_error: '0.1' }]).plx, null);
+});
+
+test('Error conocido de DR4: paralaje vacía en gaia_source por una solución con aceleración, se toma la de esa solución', () => {
+  const g = { parallax: '', parallax_error: '', phot_g_mean_mag: '7', ruwe: '', unreliable_astrometry: '', astrometry_origin: 'nss_acceleration_astro' };
+  const buena = paralajeDr4(g, [], [{ solution_type: 'JerkColour', parallax: '3.16', parallax_error: '0.013', ruwe: '0.99' }]);
+  assert.equal(buena.plx, 3.16);
+  assert.equal(buena.fuente, 'nss_acceleration_astro DR4 (JerkColour)');
+  // Su propia RUWE se juzga igual que la de gaia_source.
+  const alta = paralajeDr4(g, [], [{ solution_type: 'JerkColour', parallax: '3.16', parallax_error: '0.013', ruwe: '2.5' }]);
+  assert.equal(alta.plx, null);
+  assert.match(alta.motivo, /RUWE 2.5/);
+  assert.match(paralajeDr4(g, [], []).motivo, /sin paralaje/);
+  // Solo para ese origen: otra fuente sin paralaje no toma la de una aceleración.
+  assert.equal(paralajeDr4({ ...g, astrometry_origin: 'all_source_astrometry' }, [], [{ solution_type: 'JerkColour', parallax: '3.16', parallax_error: '0.013', ruwe: '0.99' }]).plx, null);
 });
 
 test('Binaria que DR3 veía como una sola fuente y DR4 separa: vale el par que calza con ORB6', () => {

@@ -98,9 +98,22 @@ export function contraparteHip(hip, hipDr4) {
 // Orígenes de la astrometría de gaia_source DR4 que ya son una solución orbital (ahí la RUWE viene vacía).
 export const ORIGEN_ORBITAL = new Set(['nss_two_body_orbit', 'nss_multiple_orbits']);
 
+// Soluciones de nss_two_body_orbit que traen órbita astrométrica (y con ella su propia paralaje).
+const ORBITA_ASTROMETRICA = /^(orbital|astrospectro)/i;
+
 // { plx, err, fuente, motivo } con la mejor paralaje medida de una fuente DR4 (o motivo si no hay).
-export function paralajeDr4(g, orbitas = []) {
+// Error conocido de DR4 (ESA, «Missing proper motion and parallax for nearly 3 million binary sources»): las fuentes
+// cuya astrometría sale de una solución JerkColour vienen en gaia_source sin paralaje; la de esa solución, con su
+// propia RUWE, está en nss_acceleration_astro y se juzga con la misma regla.
+export function paralajeDr4(g, orbitas = [], aceleraciones = []) {
   if (!g) return { plx: null, motivo: 'sin contraparte' };
+  if (!(num(g.parallax) > 0) && g.astrometry_origin === 'nss_acceleration_astro') {
+    const a = aceleraciones.find(x => num(x.parallax) > 0);
+    if (a) {
+      const p = paralajeDr4({ ...g, parallax: a.parallax, parallax_error: a.parallax_error, ruwe: a.ruwe, astrometry_origin: '' }, orbitas);
+      return p.plx ? { ...p, fuente: `nss_acceleration_astro DR4 (${a.solution_type})` } : p;
+    }
+  }
   const plx = num(g.parallax), err = num(g.parallax_error), G = num(g.phot_g_mean_mag), ruwe = num(g.ruwe);
   const origen = g.astrometry_origin || '';
   const fallos = [];
@@ -115,7 +128,7 @@ export function paralajeDr4(g, orbitas = []) {
   const soloRuwe = fallos.length === 0 && !(ruwe !== null && ruwe < RUWE_MAX);
   if (fallos.length === 0 && !soloRuwe) return { plx, err, fuente: 'gaia_source DR4', motivo: '' };
   // Con RUWE alta, una solución orbital de DR4 ya modela la binaria y da su propia paralaje.
-  const orbital = orbitas.find(o => /^orbital/i.test(o.solution_type ?? '') && num(o.parallax) > 0 && num(o.parallax) / num(o.parallax_error) > SNR_MIN);
+  const orbital = orbitas.find(o => ORBITA_ASTROMETRICA.test(o.solution_type ?? '') && num(o.parallax) > 0 && num(o.parallax) / num(o.parallax_error) > SNR_MIN);
   if (orbital && !(G === null || G < G_MIN)) {
     return { plx: num(orbital.parallax), err: num(orbital.parallax_error), fuente: `nss_two_body_orbit DR4 (${orbital.solution_type})`, motivo: '' };
   }
@@ -144,6 +157,7 @@ export function cargarDr4(dir) {
     // null si no se bajó (no está en la copia de archivos de ESA): no es lo mismo que un HIP sin fuente en DR4.
     hip: fs.existsSync(path.join(dir, 'hipparcos2_best_neighbour.csv')) ? leerCsv(path.join(dir, 'hipparcos2_best_neighbour.csv')) : null,
     orbitas: agrupar(conSupp(dir, 'nss_two_body_orbit'), 'source_id'),
+    aceleraciones: agrupar(conSupp(dir, 'nss_acceleration_astro'), 'source_id'),
     pares: conSupp(dir, 'nss_resolved_pair'),
     masas: agrupar(conSupp(dir, 'nss_masses'), 'source_id'),
     hay: vecinos.length > 0,
@@ -167,7 +181,7 @@ export function revisarDistancia(f, dr4) {
   const dr3 = f.gaia_dr3_registro || f.gaia_dr3_lista;
   const c = fuenteDr4(dr3, f.hip, dr4);
   const g = c.fila;
-  const p = paralajeDr4(g, g ? dr4.orbitas.get(g.source_id) ?? [] : []);
+  const p = paralajeDr4(g, g ? dr4.orbitas.get(g.source_id) ?? [] : [], g ? dr4.aceleraciones?.get(g.source_id) ?? [] : []);
   const dHoshi = num(f.d_hoshi), dDr3 = num(f.d_gaia_dr3);
   const dDr4 = p.plx ? 1000 / p.plx : null;
   let veredicto;
@@ -276,7 +290,7 @@ export function revisarBinaria(f, dr4) {
   const par = prim ? parResuelto(dr4.pares, prim, comp, prev) : null;
 
   // Paralaje del sistema: la de la primaria; si no sirve, la común del par resuelto.
-  let p = paralajeDr4(cp.fila, orbitasPrim);
+  let p = paralajeDr4(cp.fila, orbitasPrim, prim ? dr4.aceleraciones?.get(prim) ?? [] : []);
   if (!p.plx && par && num(par.fila.parallax) / num(par.fila.parallax_error) > SNR_MIN) {
     p = { plx: num(par.fila.parallax), err: num(par.fila.parallax_error), fuente: `nss_resolved_pair DR4 (${par.fila.solution_type})`, motivo: '' };
   }
