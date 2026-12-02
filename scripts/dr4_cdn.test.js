@@ -32,6 +32,8 @@ test('Más cercanas: distancia solo si los tres modelos calzan; enlace por Gaia 
     ...['lin', 'acc', 'jrk'].map(m => fila('111', '111', m, 5.02, 90, 0)), // calzan: 0,4 % de cambio
     ...[['lin', 5.0], ['acc', 5.5], ['jrk', 6]].map(([m, d]) => fila('222', '', m, d, 0, 0)), // no calzan; por posición
     ...['lin', 'acc', 'jrk'].map(m => fila('333', '', m, 7, 200, 40)), // no está en Hoshi
+    ...['lin', 'acc', 'jrk'].map(m => fila('444', '', m, 5.1, 0, 30 / 3600)), // a 30″ de «Otra», misma distancia
+    ...['lin', 'acc', 'jrk'].map(m => fila('555', '', m, 9, 0, 30 / 3600)), // a 30″ pero a otra distancia
   ];
   const out = cercanas(filas, { registro: REGISTRO, fuentes: FUENTES, estrellas: ESTRELLAS });
   const de = id => out.find(f => f.source_id === id);
@@ -42,9 +44,11 @@ test('Más cercanas: distancia solo si los tres modelos calzan; enlace por Gaia 
   assert.equal(de('222').enlace, 'posición');
   assert.equal(de('222').d_dr4, '');
   assert.equal(de('333').hsb, '');
+  assert.equal(de('444').hsb, 11);
+  assert.equal(de('555').hsb, '');
   const r = resumirVerificacion({ cerc: out, pares: [], exo: [], bh: [], brillantes: [] });
-  assert.deepEqual(r.cercanas.en_hoshi, { 'Gaia DR3': 1, 'posición': 1, 'no está en Hoshi': 1 });
-  assert.equal(r.cercanas.modelos_calzan, 2);
+  assert.deepEqual(r.cercanas.en_hoshi, { 'Gaia DR3': 1, 'posición': 2, 'no está en Hoshi': 2 });
+  assert.equal(r.cercanas.modelos_calzan, 4);
 });
 
 test('Órbitas de pares: calza con ORB6 solo si período y semieje coinciden', () => {

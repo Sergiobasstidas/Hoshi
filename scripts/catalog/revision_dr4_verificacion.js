@@ -5,7 +5,8 @@
 //
 //  - Estrellas más cercanas (nearest_stars_dynamics): ESA ajusta cada estrella con tres modelos (lineal, con
 //    aceleración y con tirón). La distancia de DR4 solo se propone si los tres dan lo mismo (±1 %), es decir, si la
-//    estrella no tiene una compañera que la mueva. Se busca en Hoshi por su Gaia DR3 y, si no, por posición (10″).
+//    estrella no tiene una compañera que la mueva. Se busca en Hoshi por su Gaia DR3 y, si no, por posición (10″, o
+//    60″ si la distancia también calza).
 //  - Órbitas de pares resueltos (resolved_pair_orbit): se buscan en las binarias de Hoshi que hoy se dibujan con una
 //    sola elipse (G-01) por el Gaia de la primaria o de la compañera; si el período y el semieje calzan con ORB6
 //    (±10 % y ±15 %), las masas de DR4 permitirían dibujar las dos estrellas alrededor del centro de masas.
@@ -28,7 +29,9 @@ const num = v => (v === undefined || v === null || v === '' ? null : Number(v));
 const red = (v, d = 4) => (v === null || v === undefined || !Number.isFinite(v) ? '' : +v.toPrecision(d));
 const leerGz = ruta => (fs.existsSync(ruta) ? parse(zlib.gunzipSync(fs.readFileSync(ruta)).toString('utf8'), { columns: true, skip_empty_lines: true }) : []);
 const MODELOS = ['lin', 'acc', 'jrk'];
-export const MODELOS_CALZAN = 0.01, SEP_CERCANA_ARCSEC = 10, D_MAX_CERCANA = 60;
+// Enlace por posición: hasta 10″, o hasta 60″ si la distancia de Hoshi calza ±20 % (posición de otra época o
+// de un par que Hoshi muestra como una sola estrella).
+export const MODELOS_CALZAN = 0.01, SEP_CERCANA_ARCSEC = 10, SEP_CERCANA_MAX_ARCSEC = 60, D_CALZA = 0.2, D_MAX_CERCANA = 60;
 export const PERIODO_CALZA = 0.1, SEMIEJE_CALZA = 0.15;
 
 const aRadec = s => {
@@ -71,10 +74,11 @@ export function cercanas(filas, { registro, fuentes, estrellas }) {
       s = porHsb.get(r.hsb);
       como = 'Gaia DR3';
     } else {
-      const pos = aJ2000(base);
+      const pos = aJ2000(base), dRef = num(base.distance_pc);
       for (const c of candidatas) {
         const x = sepArcsec(pos, c.pos);
-        if (x <= SEP_CERCANA_ARCSEC && (sep === null || x < sep)) {
+        const vale = x <= SEP_CERCANA_ARCSEC || (x <= SEP_CERCANA_MAX_ARCSEC && dRef > 0 && Math.abs(c.s.d - dRef) / dRef <= D_CALZA);
+        if (vale && (sep === null || x < sep)) {
           s = c.s;
           sep = x;
         }
