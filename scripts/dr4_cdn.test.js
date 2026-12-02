@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { leerListado, leerMd5, valor, filasACsv, PRODUCTOS, GRANDES, NSS, enParalelo } from './catalog/descargar_dr4_cdn.js';
+import { leerListado, leerMd5, valor, filasACsv, PRODUCTOS, GRANDES, NSS, NSS_EXTRA, VARIABLES, enParalelo } from './catalog/descargar_dr4_cdn.js';
 import { cercanas, paresConOrbita, agujerosNegros, resumirVerificacion } from './catalog/revision_dr4_verificacion.js';
-import { caminoHealpix, regionDe, leerTamanos, COLUMNAS, COLUMNAS_VECINOS, unirVecinos, bufferRemoto, limitador, buscador, MAX_PODA } from './catalog/extraer_dr4_cdn.js';
+import { caminoHealpix, regionDe, leerTamanos, COLUMNAS, COLUMNAS_VECINOS, unirVecinos, bufferRemoto, limitador, buscador, MAX_PODA, EXTRAS, clavesDe, Extractor } from './catalog/extraer_dr4_cdn.js';
 import { cargarDr4, revisarBinaria } from './catalog/cruce_dr4.js';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -22,8 +22,9 @@ test('Listado del CDN: claves, tamaños y continuación', () => {
 });
 
 test('Tablas grandes: solo por nombre y de a varias a la vez', async () => {
-  assert.ok(NSS.every(t => PRODUCTOS[t] && GRANDES.has(t)));
+  assert.ok([...NSS, ...NSS_EXTRA, ...VARIABLES].every(t => PRODUCTOS[t] && GRANDES.has(t)));
   assert.ok(GRANDES.has('dr3_neighbourhood') && !GRANDES.has('bright_source_astrometry'));
+  assert.ok(!GRANDES.has('rv_constrained_single_systems') && !GRANDES.has('vari_planetary_transit'));
   let activas = 0, maximo = 0;
   const hechas = [];
   await enParalelo([1, 2, 3, 4, 5, 6, 7], 3, async x => {
@@ -202,4 +203,21 @@ test('Cruce sin la tabla de Hipparcos de DR4: lo dice, no inventa que el HIP no 
   const r = revisarBinaria({ sistema_hsb: '1', primaria_gaia_dr3: '', primaria_hip: '32349', p_dias: '18300', a_arcsec: '7.5' }, dr4);
   assert.equal(r.veredicto, 'sin contraparte en DR4');
   assert.match(r.contraparte, /sin la tabla de Hipparcos de DR4/);
+});
+
+test('Tablas extra: se leen solo si están bajadas enteras, y los pares por cualquiera de las dos estrellas', () => {
+  assert.ok(EXTRAS.every(t => PRODUCTOS[t] && COLUMNAS[t]?.[0] === 'source_id'));
+  assert.deepEqual(clavesDe('optical_pair'), ['source_id', 'source_id_secondary']);
+  assert.deepEqual(clavesDe('nss_resolved_pair_supp'), ['source_id', 'source_id_secondary']);
+  assert.deepEqual(clavesDe('nss_multiple_orbits'), ['source_id']);
+  const local = fs.mkdtempSync(path.join(os.tmpdir(), 'dr4-extras-'));
+  const relativo = 'data/region=000/sector_001/A.parquet';
+  fs.mkdirSync(path.join(local, 'optical_pair', path.dirname(relativo)), { recursive: true });
+  fs.writeFileSync(path.join(local, 'optical_pair', relativo), 'abc');
+  const ex = new Extractor({ local });
+  assert.equal(ex.completa('optical_pair', [{ relativo, bytes: 3 }]), true);
+  assert.equal(ex.completa('optical_pair', [{ relativo, bytes: 4 }]), false);
+  assert.equal(ex.completa('optical_pair', [{ relativo, bytes: 3 }, { relativo: 'data/region=001/sector_001/B.parquet', bytes: 3 }]), false);
+  assert.equal(new Extractor({ local: null }).completa('optical_pair', [{ relativo, bytes: 3 }]), false);
+  fs.rmSync(local, { recursive: true });
 });

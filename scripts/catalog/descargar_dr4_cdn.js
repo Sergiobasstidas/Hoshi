@@ -9,9 +9,10 @@
 // sin cambiar valores) para leerla como el resto de la descarga. data/raw/gaia_dr4/FUENTES_CDN.md anota producto,
 // archivos, bytes, filas y fecha. Licencia de los datos: CC BY-SA 3.0 IGO.
 //
-// Tablas grandes (GRANDES: las de estrellas no simples, ~12 GB, la equivalencia DR3 → DR4, 29 GB, y las de
-// variabilidad con período, ~1,2 GB): solo se bajan y se comprueban, sin CSV; sirven cuando los servicios TAP están
-// saturados. Se bajan solo si se piden por nombre (`nss` y `variables` piden cada grupo entero).
+// Tablas grandes (GRANDES: las de estrellas no simples, ~12 GB más ~1,6 GB de otras soluciones, la equivalencia
+// DR3 → DR4, 29 GB, y las de variabilidad con período, ~1,2 GB): solo se bajan y se comprueban, sin CSV; sirven cuando
+// los servicios TAP están saturados. Se bajan solo si se piden por nombre (`nss`, `nss_extra` y `variables` piden cada
+// grupo entero).
 //
 // Uso: node scripts/catalog/descargar_dr4_cdn.js [--salida data/raw/gaia_dr4] [--paralelo 4] [tabla ...]
 //      (sin tablas: todas las chicas)
@@ -36,6 +37,8 @@ export const PRODUCTOS = {
   bh_two_body_orbit: 'Performance_verification/BhTwoBodyOrbit',
   resolved_pair_orbit: 'Performance_verification/ResolvedPairOrbit',
   rv_combined_orbital_solutions: 'Performance_verification/RvCombinedOrbitalSolutions',
+  rv_constrained_single_systems: 'Performance_verification/RvConstrainedSingleSystems',
+  rv_constrained_multiple_systems: 'Performance_verification/RvConstrainedMultipleSystems',
   vari_planetary_transit: 'Variability/VariPlanetaryTransit',
   nss_two_body_orbit: 'Non-single_stars/NssTwoBodyOrbit',
   nss_two_body_orbit_supp: 'Non-single_stars/NssTwoBodyOrbitSupp',
@@ -50,11 +53,23 @@ export const PRODUCTOS = {
   vari_long_period_variable: 'Variability/VariLongPeriodVariable',
   vari_compact_companion: 'Variability/VariCompactCompanion',
   vari_flaring_star: 'Variability/VariFlaringStar',
+  nss_multiple_orbits: 'Non-single_stars/NssMultipleOrbits',
+  nss_multiple_orbits_supp: 'Non-single_stars/NssMultipleOrbitsSupp',
+  nss_acceleration_astro: 'Non-single_stars/NssAccelerationAstro',
+  nss_acceleration_astro_supp: 'Non-single_stars/NssAccelerationAstroSupp',
+  nss_non_linear_spectro: 'Non-single_stars/NssNonLinearSpectro',
+  nss_vim_fl: 'Non-single_stars/NssVimFl',
+  optical_pair: 'Non-single_stars/OpticalPair',
 };
 export const NSS = ['nss_two_body_orbit', 'nss_two_body_orbit_supp', 'nss_resolved_pair', 'nss_resolved_pair_supp', 'nss_masses', 'nss_masses_supp'];
 // Tablas de variabilidad con período y amplitud (~1,2 GB). Las de rotación (28 GB) y la clasificación (34 GB) no.
 export const VARIABLES = ['vari_cepheid', 'vari_rrlyrae', 'vari_eclipsing_binary', 'vari_long_period_variable', 'vari_compact_companion', 'vari_flaring_star'];
-export const GRANDES = new Set([...NSS, 'dr3_neighbourhood', ...VARIABLES]);
+// Otras soluciones de estrellas no simples (~1,6 GB): dos órbitas (triples), aceleración sin órbita, tendencia de
+// velocidad radial, movimiento por variabilidad y pares solo aparentes.
+export const NSS_EXTRA = ['nss_multiple_orbits', 'nss_multiple_orbits_supp', 'nss_acceleration_astro', 'nss_acceleration_astro_supp',
+  'nss_non_linear_spectro', 'nss_vim_fl', 'optical_pair'];
+export const GRANDES = new Set([...NSS, ...NSS_EXTRA, 'dr3_neighbourhood', ...VARIABLES]);
+const GRUPOS = { nss: NSS, nss_extra: NSS_EXTRA, variables: VARIABLES };
 
 // Claves y tamaños de un listado S3 (XML), y la clave desde la que sigue si viene cortado.
 export function leerListado(xml) {
@@ -218,7 +233,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const opcion = (nombre, defecto) => (args.includes(nombre) ? args[args.indexOf(nombre) + 1] : defecto);
   const salida = opcion('--salida', './data/raw/gaia_dr4'), paralelo = Number(opcion('--paralelo', 4));
   const valores = new Set(['--salida', '--paralelo'].filter(o => args.includes(o)).map(o => args.indexOf(o) + 1));
-  const pedidas = args.filter((a, k) => !a.startsWith('--') && !valores.has(k)).flatMap(t => (t === 'nss' ? NSS : t === 'variables' ? VARIABLES : [t]));
+  const pedidas = args.filter((a, k) => !a.startsWith('--') && !valores.has(k)).flatMap(t => (Object.hasOwn(GRUPOS, t) ? GRUPOS[t] : [t]));
   const malas = pedidas.filter(t => !PRODUCTOS[t]);
   if (malas.length) {
     console.error(`Tablas desconocidas: ${malas.join(', ')}. Disponibles: ${Object.keys(PRODUCTOS).join(', ')}`);
