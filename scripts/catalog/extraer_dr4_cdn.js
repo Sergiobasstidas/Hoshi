@@ -31,7 +31,7 @@ import zlib from 'node:zlib';
 import { parse } from 'csv-parse/sync';
 import { asyncBufferFromFile, parquetMetadataAsync, parquetScan, parquetSchema } from 'hyparquet';
 import { compressors } from 'hyparquet-compressors';
-import { AGENTE, CDN, NSS, PRODUCTOS, enParalelo, filasACsv, valor } from './descargar_dr4_cdn.js';
+import { AGENTE, CDN, NSS, PRODUCTOS, VARIABLES, enParalelo, filasACsv, valor } from './descargar_dr4_cdn.js';
 import { LISTA_BINARIAS, LISTA_DISTANCIAS } from './dr4_listas.js';
 
 export const GAIA_SOURCE = 'GaiaSource';
@@ -55,6 +55,20 @@ export const COLUMNAS = {
     'fluxratio', 'm1_ref', 'flag'],
 };
 for (const t of ['nss_two_body_orbit', 'nss_resolved_pair', 'nss_masses']) COLUMNAS[`${t}_supp`] = COLUMNAS[t];
+Object.assign(COLUMNAS, {
+  vari_cepheid: ['source_id', 'pf', 'pf_error', 'p1_o', 'peak_to_peak_g', 'type_best_classification',
+    'mode_best_classification', 'reference_time_g'],
+  vari_rrlyrae: ['source_id', 'pf', 'pf_error', 'p1_o', 'peak_to_peak_g', 'best_classification', 'reference_time_g'],
+  vari_eclipsing_binary: ['source_id', 'frequency', 'frequency_error', 'reference_time', 'derived_primary_ecl_depth',
+    'derived_primary_ecl_duration', 'derived_secondary_ecl_depth', 'derived_secondary_ecl_phase', 'model_type',
+    'global_ranking'],
+  vari_long_period_variable: ['source_id', 'model_phot_frequency', 'model_phot_frequency_error', 'model_g_amplitude',
+    'model_g_mean_mag', 'model_reference_time', 'chemical_type', 'score_lpv'],
+  vari_planetary_transit: ['source_id', 'transit_period', 'transit_depth', 'transit_duration', 'transit_reference_time',
+    'num_in_transit'],
+  vari_compact_companion: ['source_id', 'period', 'period_error', 'mod_min_mass_ratio'],
+  vari_flaring_star: ['source_id', 'num_flares'],
+});
 // Columnas de dr3_neighbourhood.csv: las del vecino y, unidas, las de gaia_source (como la consulta «vecinos»).
 export const COLUMNAS_VECINOS = [...COLUMNAS.dr3_neighbourhood, ...COLUMNAS.gaia_source.slice(1)];
 
@@ -341,7 +355,15 @@ export class Extractor {
       buscador(dr3, ['dr3_source_id']), dirPartes, await this.archivos(PRODUCTOS.dr3_neighbourhood));
     const dr4 = [...new Set(vecinos.map(v => v.source_id))];
     this.avisar(`dr3_neighbourhood: ${vecinos.length} vecinos de ${dr3.length} source_id de DR3; ${dr4.length} fuentes de DR4`);
-    return { vecinos, nss: await this.nssDe(dr4, dirPartes), dr3: dr3.length, dr4: dr4.length };
+    const nss = await this.nssDe(dr4, dirPartes);
+    // Variabilidad: las tablas con período que ya estén bajadas enteras.
+    const vari = {};
+    for (const t of [...VARIABLES, 'vari_planetary_transit']) {
+      if (!fs.existsSync(path.join(this.local, t))) continue;
+      vari[t] = await this.recorrer(t, PRODUCTOS[t], COLUMNAS[t], buscador(dr4), dirPartes, await this.archivos(PRODUCTOS[t]));
+      this.avisar(`${t}: ${vari[t].length} filas`);
+    }
+    return { vecinos, nss, vari, dr3: dr3.length, dr4: dr4.length };
   }
 
   // Órbitas y masas de DR4 de los candidatos a planeta de Gaia (sus source_id ya son de DR4).
@@ -391,11 +413,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'dr3_neighbourhood.csv.gz'), zlib.gzipSync(filasACsv(COLUMNAS.dr3_neighbourhood, r.vecinos)));
     for (const t of NSS) fs.writeFileSync(path.join(dir, `${t}.csv`), filasACsv(COLUMNAS[t], r.nss[t]));
+    for (const [t, filas] of Object.entries(r.vari)) fs.writeFileSync(path.join(dir, `${t}.csv`), filasACsv(COLUMNAS[t], filas));
     ex.escribir('data/raw/gaia_dr4/cdn_registro', `para los ${r.dr3} Gaia DR3 del registro HSB y de CNS5 (${r.dr4} fuentes de DR4).`
       + ' Escribe `registro/` como el paso `registro` de `descargar_dr4.py`, pero sin las columnas de gaia_source (no se'
       + ' baja): sirve para el enlace DR3 → DR4 y las estrellas no simples, no para distancias.', [
       { archivo: null, nota: '`registro/dr3_neighbourhood.csv.gz`', tabla: 'dr3_neighbourhood', filas: r.vecinos },
       ...NSS.map(t => ({ archivo: null, nota: `\`registro/${t}.csv\``, tabla: t, filas: r.nss[t] })),
+      ...Object.entries(r.vari).map(([t, filas]) => ({ archivo: null, nota: `\`registro/${t}.csv\``, tabla: t, filas })),
     ]);
     console.log(`Listo en ${dir}: ${r.vecinos.length} vecinos; ${NSS.map(t => `${t} ${r.nss[t].length}`).join(', ')}`);
   } else if (planetas) {

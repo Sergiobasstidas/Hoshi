@@ -124,7 +124,8 @@ test('Regiones del CDN: el source_id dice en qué píxel del cielo está la fuen
 
 test('Mismas columnas que la descarga por TAP (descargar_dr4.py)', () => {
   const py = fs.readFileSync(new URL('./catalog/descargar_dr4.py', import.meta.url), 'utf8');
-  for (const t of ['gaia_source', 'dr3_neighbourhood', 'nss_two_body_orbit', 'nss_resolved_pair', 'nss_masses']) {
+  for (const t of ['gaia_source', 'dr3_neighbourhood', 'nss_two_body_orbit', 'nss_resolved_pair', 'nss_masses', 'vari_cepheid',
+    'vari_rrlyrae', 'vari_eclipsing_binary', 'vari_long_period_variable', 'vari_planetary_transit', 'vari_compact_companion', 'vari_flaring_star']) {
     const lista = py.match(new RegExp(`"${t}": \\[([^\\]]*)\\]`))[1];
     assert.deepEqual(COLUMNAS[t], [...lista.matchAll(/"(\w+)"/g)].map(m => m[1]), t);
   }
