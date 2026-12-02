@@ -270,7 +270,10 @@ def ejecutar(tap, consulta, op, subida=None):
     try:
         inicio, espera = time.time(), 2
         while True:
-            codigo, cuerpo, _ = http(url + "/phase", limite=120)
+            try:
+                codigo, cuerpo, _ = http(url + "/phase", limite=120)
+            except Ocupado:  # corte pasajero mientras el trabajo espera: se sigue esperando, sin perder el turno
+                codigo, cuerpo = 0, b""
             fase = texto_de(cuerpo).strip() if codigo == 200 else ""
             if fase == "COMPLETED":
                 break
@@ -279,17 +282,24 @@ def ejecutar(tap, consulta, op, subida=None):
                 if SATURADO.search(resumen(detalle)):
                     raise Ocupado(f"trabajo {url}: {resumen(detalle)}")
                 raise Rechazada(f"trabajo {url} terminó en {fase}: {resumen(detalle)}")
-            if codigo != 200 and codigo not in (502, 503, 504):
+            if codigo not in (0, 200, 502, 503, 504):
                 revisar(codigo, cuerpo, f"fase de {url}")
             if time.time() - inicio > float(op["espera-max"]) * 60:
                 http(url + "/phase", {"PHASE": "ABORT"}, limite=120)
                 raise Ocupado(f"trabajo {url} sigue en {fase or 'cola'} tras {op['espera-max']} min")
             time.sleep(espera)
             espera = min(30, espera + 2)
-        codigo, cuerpo, _ = http(url + "/results/result")
-        if codigo != 200 or not es_csv(cuerpo):
-            revisar(codigo, cuerpo, f"resultado de {url}")
-        return texto_de(cuerpo)
+        for intento in range(6):  # el resultado ya está hecho: vale la pena insistir antes de soltarlo
+            try:
+                codigo, cuerpo, _ = http(url + "/results/result")
+            except Ocupado:
+                codigo, cuerpo = 0, b""
+            if codigo == 200 and es_csv(cuerpo):
+                return texto_de(cuerpo)
+            if codigo not in (0, 502, 503, 504):
+                revisar(codigo, cuerpo, f"resultado de {url}")
+            time.sleep(min(60, 5 * (intento + 1)))
+        raise Ocupado(f"resultado de {url}: sin respuesta tras 6 intentos")
     finally:
         borrar_trabajo(url)  # libera su lugar en la cola de los usuarios anónimos
 
@@ -334,8 +344,9 @@ def columnas_publicadas(tap, op):
     except (Ocupado, ET.ParseError):
         pass
     nombres = ",".join(f"'{e}.{t}'" for t in COLUMNAS)
+    corta = dict(op, **{"espera-max": str(min(float(op["espera-max"]), 10))})  # no retener a los demás hilos
     texto = ejecutar(tap, "SELECT table_name, column_name FROM TAP_SCHEMA.columns WHERE table_name IN ("
-                     + nombres + ")", op)
+                     + nombres + ")", corta)
     hay = {}
     for f in filas_csv(texto):
         hay.setdefault(f["table_name"].split(".")[-1], set()).add(f["column_name"].lower())

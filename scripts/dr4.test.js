@@ -173,10 +173,10 @@ function responderConsulta(q, idsSubidos, columnas) {
   return [cab, ...lineas.filter((_, i) => elegir(filas[i]))].join('\n') + '\n';
 }
 
-function servidorTap({ quitarColumna, saturadoHasta = 0, sinVosi = false, sinTablas = [] } = {}) {
+function servidorTap({ quitarColumna, saturadoHasta = 0, sinVosi = false, sinTablas = [], faseFallaHasta = 0 } = {}) {
   const consultas = [], trabajos = new Map();
   const columnas = columnasEjemplo(quitarColumna, sinTablas);
-  let peticiones = 0, siguiente = 0;
+  let peticiones = 0, siguiente = 0, fases = 0;
   const server = http.createServer((req, res) => {
     const partes = [];
     req.on('data', c => partes.push(c));
@@ -208,7 +208,13 @@ function servidorTap({ quitarColumna, saturadoHasta = 0, sinVosi = false, sinTab
           res.writeHead(303, { Location: '/async' });
           return res.end();
         }
-        if (m[2] === '/phase') return res.end('COMPLETED');
+        if (m[2] === '/phase') {
+          if (++fases <= faseFallaHasta) {
+            res.statusCode = 503;
+            return res.end('<html><body>Service Unavailable</body></html>');
+          }
+          return res.end('COMPLETED');
+        }
         if (m[2] === '/results/result') return res.end(trabajos.get(m[1]));
         return res.end(`<uws:job xmlns:uws="http://www.ivoa.net/xml/UWS/v1.0"><uws:jobId>${m[1]}</uws:jobId></uws:job>`);
       }
@@ -360,4 +366,19 @@ test('El cruce suma las soluciones de las tablas suplementarias (*_supp)', () =>
   assert.equal(sin.orbitas.has('4000000000000000001'), false);
   assert.equal(con.orbitas.get('4000000000000000001').length, 1);
   assert.equal(con.orbitas.size, sin.orbitas.size + 1);
+});
+
+test('Un corte pasajero mientras el trabajo espera no lo abandona ni lo vuelve a pedir', async () => {
+  const normal = await servidorTap();
+  const d1 = fs.mkdtempSync(path.join(os.tmpdir(), 'hoshi-dr4-crudo-'));
+  const r1 = await python(['descargar', '--tap', normal.url, '--salida', d1, '--pausa', '0']);
+  normal.server.close();
+  const cortes = await servidorTap({ faseFallaHasta: 3 });
+  const d2 = fs.mkdtempSync(path.join(os.tmpdir(), 'hoshi-dr4-crudo-'));
+  const r2 = await python(['descargar', '--tap', cortes.url, '--salida', d2, '--pausa', '0', '--paralelo', '1']);
+  cortes.server.close();
+  assert.equal(r1.codigo, 0, r1.salida);
+  assert.equal(r2.codigo, 0, r2.salida);
+  assert.equal(cortes.consultas.length, normal.consultas.length);
+  assert.equal(leerCsv(path.join(d2, 'nss_two_body_orbit.csv')).length, leerCsv(path.join(FIXTURES, 'nss_two_body_orbit.csv')).length);
 });
