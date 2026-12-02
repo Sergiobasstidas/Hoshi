@@ -118,14 +118,18 @@ const agrupar = (filas, clave) => {
   return m;
 };
 
+// Una tabla de estrellas no simples junto con su tabla suplementaria (*_supp), que trae las soluciones que faltaban
+// en la principal.
+const conSupp = (dir, tabla) => [...leerCsv(path.join(dir, `${tabla}.csv`)), ...leerCsv(path.join(dir, `${tabla}_supp.csv`))];
+
 export function cargarDr4(dir) {
   const vecinos = leerCsv(path.join(dir, 'dr3_neighbourhood.csv'));
   return {
     vecinos: indexarVecinos(vecinos),
     hip: leerCsv(path.join(dir, 'hipparcos2_best_neighbour.csv')),
-    orbitas: agrupar(leerCsv(path.join(dir, 'nss_two_body_orbit.csv')), 'source_id'),
-    pares: leerCsv(path.join(dir, 'nss_resolved_pair.csv')),
-    masas: agrupar(leerCsv(path.join(dir, 'nss_masses.csv')), 'source_id'),
+    orbitas: agrupar(conSupp(dir, 'nss_two_body_orbit'), 'source_id'),
+    pares: conSupp(dir, 'nss_resolved_pair'),
+    masas: agrupar(conSupp(dir, 'nss_masses'), 'source_id'),
     hay: vecinos.length > 0,
   };
 }

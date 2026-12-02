@@ -6,6 +6,7 @@ Uso, desde la raíz del repositorio:
     python3 scripts/catalog/descargar_dr4.py descargar   # listas de data/catalog/dr4 → data/raw/gaia_dr4/*.csv
     python3 scripts/catalog/descargar_dr4.py brillantes  # bright_source_astrometry completa (las ~50 más brillantes)
     python3 scripts/catalog/descargar_dr4.py registro    # todos los Gaia DR3 del registro HSB y de CNS5
+    python3 scripts/catalog/descargar_dr4.py variables   # periodos y clases de las estrellas del registro variables en DR4
     python3 scripts/catalog/descargar_dr4.py capa        # equivalente DR4 de la capa del millón (gaia_dr3_1m)
     python3 scripts/catalog/descargar_dr4.py hip         # cruce con Hipparcos de DR4 (las listas y la tabla completa)
     python3 scripts/catalog/descargar_dr4.py todo        # los pasos anteriores, en ese orden
@@ -24,9 +25,10 @@ script termina con código 3 y al volver a correrlo sigue donde quedó. Cada arc
 Códigos de salida: 0 bien; 1 faltan columnas en todos los servicios; 2 uso; 3 servicios saturados o sin red
 (reintentar más tarde); 4 consulta rechazada.
 
-Columnas tomadas del borrador del modelo de datos de DR4 publicado por ESA (versión del 20/05/2026, prepublicación
-del 26/06/2026); el 2/12/2026 coinciden con las que publica el espejo de ARI. Solo biblioteca estándar. No procesa
-ni modifica los datos recibidos.
+Las tablas de estrellas no simples se piden junto con sus tablas suplementarias (*_supp), que traen soluciones que
+faltaban en la principal. Columnas tomadas del borrador del modelo de datos de DR4 publicado por ESA (versión del
+20/05/2026, prepublicación del 26/06/2026) y del esquema que publica el espejo de ARI el 2/12/2026. Solo biblioteca
+estándar. No procesa ni modifica los datos recibidos.
 """
 import concurrent.futures
 import csv
@@ -70,7 +72,8 @@ COLUMNAS = {
         "source_id", "ra", "dec", "ref_epoch", "parallax", "parallax_error", "parallax_over_error", "pmra",
         "pmra_error", "pmdec", "pmdec_error", "ruwe", "phot_g_mean_mag", "bp_rp", "radial_velocity",
         "radial_velocity_error", "has_systemic_rv", "astrometry_origin", "unreliable_astrometry", "astrometric_params",
-        "tentative_parallax_bias",
+        "tentative_parallax_bias", "phot_bp_mean_mag", "phot_rp_mean_mag", "unreliable_g_photometry", "phot_variable_flag",
+        "phot_variable_best_class", "vbroad", "vbroad_error", "teff", "logg", "mh", "ap_origin",
     ],
     "dr3_neighbourhood": [
         "source_id", "dr3_source_id", "angular_distance", "magnitude_difference", "proper_motion_propagation",
@@ -97,6 +100,27 @@ COLUMNAS = {
         "ruwe", "astrometric_params", "visibility_periods_used", "astrometric_excess_noise",
     ],
 }
+# Las tablas *_supp traen soluciones que faltaban en la tabla principal; tienen sus mismas columnas.
+for _t in ("nss_two_body_orbit", "nss_resolved_pair", "nss_masses"):
+    COLUMNAS[_t + "_supp"] = COLUMNAS[_t]
+# Variabilidad: solo para las estrellas del registro que DR4 marca como variables (phot_variable_flag).
+VARIABLES = {
+    "vari_classifier_result": ["source_id", "classifier_name", "classifier_best_class_name", "classifier_best_class_prob"],
+    "vari_cepheid": ["source_id", "pf", "pf_error", "p1_o", "peak_to_peak_g", "type_best_classification",
+                     "mode_best_classification", "reference_time_g"],
+    "vari_rrlyrae": ["source_id", "pf", "pf_error", "p1_o", "peak_to_peak_g", "best_classification", "reference_time_g"],
+    "vari_eclipsing_binary": ["source_id", "frequency", "frequency_error", "reference_time", "derived_primary_ecl_depth",
+                              "derived_primary_ecl_duration", "derived_secondary_ecl_depth", "derived_secondary_ecl_phase",
+                              "model_type", "global_ranking"],
+    "vari_long_period_variable": ["source_id", "model_phot_frequency", "model_phot_frequency_error", "model_g_amplitude",
+                                  "model_g_mean_mag", "model_reference_time", "chemical_type", "score_lpv"],
+    "vari_rotation_modulation": ["source_id", "best_rotation_period", "best_rotation_period_error", "max_fit_amplitude"],
+    "vari_planetary_transit": ["source_id", "transit_period", "transit_depth", "transit_duration",
+                               "transit_reference_time", "num_in_transit"],
+    "vari_compact_companion": ["source_id", "period", "period_error", "mod_min_mass_ratio"],
+    "vari_flaring_star": ["source_id", "num_flares"],
+}
+COLUMNAS.update(VARIABLES)
 COLUMNAS_CAPA = ["source_id", "ra", "dec", "ref_epoch", "parallax", "parallax_over_error", "pmra", "pmdec",
                  "phot_g_mean_mag", "bp_rp", "astrometry_origin", "unreliable_astrometry"]
 
@@ -107,6 +131,10 @@ class Ocupado(Exception):
 
 class Rechazada(Exception):
     """El servicio rechazó la consulta (error de sintaxis, tabla o columna inexistente...)."""
+
+
+class Uso(Exception):
+    """Falta un paso anterior o un archivo de entrada."""
 
 
 SATURADO = re.compile(r"maximum number of jobs|too busy|maintenance|try (again )?later|temporarily|overload"
@@ -463,7 +491,7 @@ class Descarga:
         q = plantilla if isinstance(plantilla, str) else plantilla["subida" if op["subida"] else "in"]
 
         def uno(n, grupo):
-            clave = "todo" if grupo is None else hashlib.sha1(",".join(grupo).encode()).hexdigest()[:12]
+            clave = hashlib.sha1((q + "\n" + ",".join(grupo or [])).encode()).hexdigest()[:12]
             ruta = os.path.join(dir_partes, f"{n:04d}_{clave}.csv")
             if os.path.exists(ruta):
                 with open(ruta, encoding="utf-8") as f, open(ruta + ".servicio", encoding="utf-8") as g:
@@ -536,10 +564,6 @@ def plantillas(e):
                            select=cols("n", "dr3_neighbourhood") + ", " + gs),
         "hip": por_ids(e, "hipparcos2_best_neighbour", "h", "original_ext_source_id", "hip",
                        extra=con_gaia.format(e=e, a="h"), select=cols("h", "hipparcos2_best_neighbour") + ", " + gs),
-        "orbitas": por_ids(e, "nss_two_body_orbit", "t", "source_id"),
-        "pares_primaria": por_ids(e, "nss_resolved_pair", "p", "source_id"),
-        "pares_secundaria": por_ids(e, "nss_resolved_pair", "p", "source_id_secondary"),
-        "masas": por_ids(e, "nss_masses", "m", "source_id"),
         "hip_completa": "SELECT " + cols("h", "hipparcos2_best_neighbour") + ", " + gs
                         + f" FROM {e}.hipparcos2_best_neighbour AS h" + con_gaia.format(e=e, a="h"),
         "brillantes": "SELECT " + cols("b", "bright_source_astrometry") + f" FROM {e}.bright_source_astrometry AS b",
@@ -578,29 +602,42 @@ def ids_registro():
     return sorted(ids, key=int)
 
 
-def binarias_y_masas(d, paso, prefijo, dr4):
-    """Tablas de estrellas no simples de DR4 para una lista de source_id de DR4."""
-    q = plantillas(d.op["esquema"])
-    _, a, b, _ = d.a_la_vez([
-        lambda: d.lotes(paso, f"{prefijo}nss_two_body_orbit.csv", q["orbitas"], dr4),
-        lambda: d.lotes(paso, f"{prefijo}nss_resolved_pair_como_primaria.csv", q["pares_primaria"], dr4),
-        lambda: d.lotes(paso, f"{prefijo}nss_resolved_pair_como_secundaria.csv", q["pares_secundaria"], dr4),
-        lambda: d.lotes(paso, f"{prefijo}nss_masses.csv", q["masas"], dr4),
-    ])
-    # Un par con las dos estrellas en la lista sale dos veces: se deja una.
+def unir_pares(d, paso, prefijo, sufijo, a, b, n_ids):
+    """Un par con las dos estrellas en la lista sale como primaria y como secundaria: se deja una vez."""
     lineas_a, lineas_b = a.splitlines(), b.splitlines()
     vistas, union = set(), [lineas_a[0]]
     for linea in lineas_a[1:] + lineas_b[1:]:
         if linea not in vistas:
             vistas.add(linea)
             union.append(linea)
-    destino = os.path.join(d.op["salida"], f"{prefijo}nss_resolved_pair.csv")
+    nombre = f"{prefijo}nss_resolved_pair{sufijo}.csv"
+    destino = os.path.join(d.op["salida"], nombre)
     with open(destino, "w", encoding="utf-8", newline="") as f:
         f.write("\n".join(union) + "\n")
-    registrar(d.op, f"{prefijo}nss_resolved_pair.csv", {
-        "paso": paso, "servicios": ["—"], "desde": "—", "hasta": ahora(), "ids": len(dr4), "filas": len(union) - 1,
-        "sha256": sha256(destino), "consulta": f"Unión sin filas repetidas de {prefijo}nss_resolved_pair_como_primaria.csv"
-                                              f" y {prefijo}nss_resolved_pair_como_secundaria.csv"})
+    registrar(d.op, nombre, {
+        "paso": paso, "servicios": ["—"], "desde": "—", "hasta": ahora(), "ids": n_ids, "filas": len(union) - 1,
+        "sha256": sha256(destino), "consulta": f"Unión sin filas repetidas de {prefijo}nss_resolved_pair{sufijo}_como_primaria.csv"
+                                              f" y {prefijo}nss_resolved_pair{sufijo}_como_secundaria.csv"})
+
+
+def binarias_y_masas(d, paso, prefijo, dr4):
+    """Tablas de estrellas no simples de DR4 (principales y suplementarias) para una lista de source_id de DR4."""
+    e = d.op["esquema"]
+    tareas = []
+    for sufijo in ("", "_supp"):
+        tareas += [
+            lambda s=sufijo: d.lotes(paso, f"{prefijo}nss_two_body_orbit{s}.csv",
+                                     por_ids(e, "nss_two_body_orbit" + s, "t", "source_id"), dr4),
+            lambda s=sufijo: d.lotes(paso, f"{prefijo}nss_resolved_pair{s}_como_primaria.csv",
+                                     por_ids(e, "nss_resolved_pair" + s, "p", "source_id"), dr4),
+            lambda s=sufijo: d.lotes(paso, f"{prefijo}nss_resolved_pair{s}_como_secundaria.csv",
+                                     por_ids(e, "nss_resolved_pair" + s, "p", "source_id_secondary"), dr4),
+            lambda s=sufijo: d.lotes(paso, f"{prefijo}nss_masses{s}.csv",
+                                     por_ids(e, "nss_masses" + s, "m", "source_id"), dr4),
+        ]
+    r = d.a_la_vez(tareas)
+    unir_pares(d, paso, prefijo, "", r[1], r[2], len(dr4))
+    unir_pares(d, paso, prefijo, "_supp", r[5], r[6], len(dr4))
 
 
 def dr4_de(texto):
@@ -628,6 +665,23 @@ def paso_registro(d):
     dr4 = sorted(dr4_de(texto), key=int)
     print(f"source_id de DR4 encontrados: {len(dr4)}", flush=True)
     binarias_y_masas(d, "registro", "registro/", dr4)
+
+
+def paso_variables(d):
+    """Periodos y clases de variabilidad de DR4 para las estrellas del registro que DR4 marca como variables."""
+    ruta = os.path.join(d.op["salida"], "registro", "dr3_neighbourhood.csv.gz")
+    if not os.path.exists(ruta):
+        raise Uso(f"falta {ruta}: correr antes el paso registro")
+    with gzip.open(ruta, "rt", encoding="utf-8") as f:
+        filas = list(csv.DictReader(f))
+    if filas and "phot_variable_flag" not in filas[0]:
+        raise Uso(f"{ruta} no tiene phot_variable_flag: volver a correr el paso registro")
+    ids = sorted({r["source_id"] for r in filas if r["source_id"]
+                  and (r.get("phot_variable_flag") or "").strip().upper() == "VARIABLE"}, key=int)
+    print(f"Estrellas del registro marcadas como variables en DR4: {len(ids)}", flush=True)
+    e = d.op["esquema"]
+    d.a_la_vez([(lambda t=t: d.lotes("variables", f"registro/{t}.csv", por_ids(e, t, "v", "source_id"), ids))
+                for t in VARIABLES])
 
 
 def paso_capa(d):
@@ -663,8 +717,8 @@ def paso_hip(d):
     d.lotes("hip", "hipparcos2_best_neighbour_completa.csv.gz", q["hip_completa"], comprimir=True)
 
 
-PASOS = {"descargar": paso_descargar, "brillantes": paso_brillantes, "registro": paso_registro, "capa": paso_capa,
-         "hip": paso_hip}
+PASOS = {"descargar": paso_descargar, "brillantes": paso_brillantes, "registro": paso_registro,
+         "variables": paso_variables, "capa": paso_capa, "hip": paso_hip}
 
 
 def main(argv):
@@ -693,3 +747,6 @@ if __name__ == "__main__":
     except Rechazada as err:
         print("RECHAZADA:", err)
         sys.exit(4)
+    except Uso as err:
+        print("USO:", err)
+        sys.exit(2)

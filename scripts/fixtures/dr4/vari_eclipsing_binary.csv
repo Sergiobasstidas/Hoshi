@@ -1,0 +1,2 @@
+source_id,frequency,frequency_error,reference_time,derived_primary_ecl_depth,derived_primary_ecl_duration,derived_secondary_ecl_depth,derived_secondary_ecl_phase,model_type,global_ranking
+6792171202995915520,0.25,0.00001,2017.5,0.12,0.08,0.03,0.5,TWOGAUSSIANS,0.8

@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import zlib from 'node:zlib';
 import { parse } from 'csv-parse/sync';
 import { binariasUnaOrbita, distanciasNoAplicadas, cargarContexto, LISTA_BINARIAS, LISTA_DISTANCIAS } from './catalog/dr4_listas.js';
-import { banderas, contraparte, indexarVecinos, cruzar, fraccionDePar, prevision, conElementos, leerCsv } from './catalog/cruce_dr4.js';
+import { banderas, contraparte, indexarVecinos, cruzar, fraccionDePar, prevision, conElementos, leerCsv, cargarDr4 } from './catalog/cruce_dr4.js';
 
 // Preparación para Gaia DR4 (pendiente G-01). Los archivos de scripts/fixtures/dr4 son datos de EJEMPLO: tienen los
 // nombres de tablas y columnas del borrador del modelo de datos de DR4 de ESA y source_id reales de las listas, pero
@@ -243,7 +243,8 @@ test('comprobar lee las columnas por VOSI (o por TAP_SCHEMA si no hay VOSI) y de
   assert.match(mal.consultas[0], /TAP_SCHEMA/);
 });
 
-const TABLAS_G01 = ['dr3_neighbourhood', 'hipparcos2_best_neighbour', 'nss_two_body_orbit', 'nss_resolved_pair', 'nss_masses'];
+const TABLAS_G01 = ['dr3_neighbourhood', 'hipparcos2_best_neighbour', 'nss_two_body_orbit', 'nss_resolved_pair', 'nss_masses',
+  'nss_two_body_orbit_supp', 'nss_resolved_pair_supp', 'nss_masses_supp'];
 
 for (const modo of [['--modo', 'async'], ['--modo', 'sync', '--sin-subida']]) {
   test(`descargar (${modo.join(' ')}) deja los mismos datos que el ejemplo, y el cruce los lee igual`, async () => {
@@ -300,6 +301,11 @@ test('todo: brillantes, registro, Hipparcos completo y capa contra el servicio f
   const vecinos = gz('registro/dr3_neighbourhood.csv.gz');
   assert.ok(vecinos.length > 0 && vecinos.length <= 13);
   assert.ok(fs.existsSync(path.join(dir, 'registro/nss_resolved_pair.csv')));
+  assert.ok(fs.existsSync(path.join(dir, 'registro/nss_two_body_orbit_supp.csv')));
+  // Variabilidad: solo la fuente marcada VARIABLE, en las tablas donde aparece.
+  assert.deepEqual(leerCsv(path.join(dir, 'registro/vari_classifier_result.csv')).map(f => f.classifier_best_class_name), ['ECL']);
+  assert.equal(leerCsv(path.join(dir, 'registro/vari_eclipsing_binary.csv')).length, 1);
+  assert.equal(leerCsv(path.join(dir, 'registro/vari_cepheid.csv')).length, 0);
   assert.equal(gz('hipparcos2_best_neighbour_completa.csv.gz').length, 1);
   // Capa: todas las filas de ejemplo con G < 11,5, en orden de G.
   const capa = gz('gaia_dr4_1m.csv.gz');
@@ -332,4 +338,26 @@ test('Si ningún servicio tiene la tabla, termina con código 3 sin pedirla', as
   sinHip.server.close();
   assert.equal(r.codigo, 3, r.salida);
   assert.equal(sinHip.consultas.length, 0);
+});
+
+test('variables sin el paso registro termina con código 2 y no consulta', async () => {
+  const s1 = await servidorTap();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hoshi-dr4-crudo-'));
+  const r = await python(['variables', '--tap', s1.url, '--salida', dir, '--pausa', '0']);
+  s1.server.close();
+  assert.equal(r.codigo, 2, r.salida);
+  assert.match(r.salida, /registro/);
+  assert.equal(s1.consultas.length, 0);
+});
+
+test('El cruce suma las soluciones de las tablas suplementarias (*_supp)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hoshi-dr4-crudo-'));
+  for (const n of fs.readdirSync(FIXTURES)) fs.copyFileSync(path.join(FIXTURES, n), path.join(dir, n));
+  const [cab, fila] = fs.readFileSync(path.join(FIXTURES, 'nss_two_body_orbit.csv'), 'utf8').split('\n');
+  const nueva = ['4000000000000000001', ...fila.split(',').slice(1)].join(',');
+  fs.writeFileSync(path.join(dir, 'nss_two_body_orbit_supp.csv'), `${cab}\n${nueva}\n`);
+  const sin = cargarDr4(FIXTURES), con = cargarDr4(dir);
+  assert.equal(sin.orbitas.has('4000000000000000001'), false);
+  assert.equal(con.orbitas.get('4000000000000000001').length, 1);
+  assert.equal(con.orbitas.size, sin.orbitas.size + 1);
 });
