@@ -6,7 +6,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { parse } from 'csv-parse/sync';
 import { paralajeUtil, veredictoDistancia, variabilidad, binaria, brillantesEnHoshi, revisarRegistro,
-  cargarContextoRegistro, TABLAS_VARIABLES, SIN_ASTROMETRIA } from './catalog/revision_registro_dr4.js';
+  cargarContextoRegistro, TABLAS_VARIABLES, SIN_ASTROMETRIA, porAmbas, wdsOptico } from './catalog/revision_registro_dr4.js';
 
 // Revisión de todo el registro HSB con Gaia DR4. Usa los datos de EJEMPLO de scripts/fixtures/dr4 (valores
 // inventados, source_id reales del registro) como si fueran la descarga del paso `registro`.
@@ -41,6 +41,11 @@ test('Variabilidad: clase del clasificador, período en días desde la frecuenci
   assert.equal(variabilidad('2', { phot_variable_flag: 'VARIABLE' }, vari).clase, 'sin clase');
   assert.equal(variabilidad('3', { phot_variable_flag: 'NOT_AVAILABLE' }, vari).clase, '');
   assert.ok(TABLAS_VARIABLES.includes('vari_planetary_transit'));
+  // Período largo: listas por término de Fourier; vale el primero y la amplitud (media) se duplica.
+  const lpv = { clases: new Map(), tablas: { vari_long_period_variable: new Map([['4', [{ model_phot_frequency: '[0.004,0.008]', model_g_amplitude: '[0.3,0.1]' }]]]) } };
+  assert.deepEqual(variabilidad('4', {}, lpv), { clase: 'long_period_variable', tabla: 'vari_long_period_variable', periodo: 250, amplitud: 0.6 });
+  const lpvMal = { clases: new Map(), tablas: { vari_long_period_variable: new Map([['5', [{ model_phot_frequency: '[NaN]', model_g_amplitude: '' }]]]) } };
+  assert.deepEqual(variabilidad('5', {}, lpvMal), { clase: 'long_period_variable', tabla: 'vari_long_period_variable', periodo: null, amplitud: null });
 });
 
 test('Binaria NSS: geometría completa solo con los seis elementos; masas solo dinámicas', () => {
@@ -50,7 +55,10 @@ test('Binaria NSS: geometría completa solo con los seis elementos; masas solo d
     pares: [{ source_id: '3', source_id_secondary: '1', solution_type: 'ResolvedPairAcceleration' }],
     masas: new Map([['1', [{ m1: '1.0', m2: '0.5', m1_ref: '' }]], ['2', [{ m1: '1.0', m2: '0.5', m1_ref: 'IsocLum' }]]]),
   };
-  assert.deepEqual(binaria('1', nss), { nss_tipos: 'Orbital', nss_periodo_dias: 500, nss_geometria: 'completa', par_resuelto: 'ResolvedPairAcceleration', masas_dinamicas: 'm1 1.0, m2 0.5' });
+  assert.deepEqual(binaria('1', nss), {
+    nss_tipos: 'Orbital', nss_periodo_dias: 500, nss_geometria: 'completa', par_resuelto: 'ResolvedPairAcceleration', masas_dinamicas: 'm1 1.0, m2 0.5',
+    nss_triple: '', nss_triple_periodos_dias: '', nss_aceleracion: '', nss_tendencia_vr: '', nss_vim: '', par_optico_sep_mas: '',
+  });
   assert.equal(binaria('2', nss).nss_geometria, 'parcial');
   assert.equal(binaria('2', nss).masas_dinamicas, '');
   assert.equal(binaria('9', nss).nss_geometria, '');
@@ -118,4 +126,28 @@ test('Registro desde la copia de archivos de ESA: vecinos sin gaia_source no inv
   assert.equal(conDr4.length, 11);
   assert.ok(conDr4.every(f => f.veredicto_d === SIN_ASTROMETRIA && f.d_dr4 === '' && f.motivo === ''));
   assert.ok(conDr4.some(f => f.nss_tipos), 'las estrellas no simples sí se cruzan');
+});
+
+test('Triples, aceleraciones y pares ópticos; un par óptico con la separación de una compañera WDS se anota', () => {
+  const nss = {
+    orbitas: new Map(), masas: new Map(),
+    pares: porAmbas([{ source_id: '3', source_id_secondary: '1', solution_type: 'ResolvedPairAcceleration' }]),
+    triples: new Map([['1', [{ solution_type: 'SB1SB1', period: '12.5', period2: '900' }]]]),
+    aceleraciones: new Map([['1', [{ solution_type: 'Acceleration9' }, { solution_type: 'Acceleration9' }]]]),
+    tendencias: new Map([['2', [{ solution_type: 'TrendSB1' }]]]),
+    vim: new Map(),
+    opticos: porAmbas([{ source_id: '7', source_id_secondary: '1', separation: '5120.5' }]),
+  };
+  const b = binaria('1', nss);
+  assert.equal(b.par_resuelto, 'ResolvedPairAcceleration');
+  assert.equal(b.nss_triple, 'SB1SB1');
+  assert.equal(b.nss_triple_periodos_dias, '12.5; 900');
+  assert.equal(b.nss_aceleracion, 'Acceleration9');
+  assert.equal(b.par_optico_sep_mas, '5120.5');
+  assert.equal(binaria('2', nss).nss_tendencia_vr, 'TrendSB1');
+  assert.equal(binaria('7', nss).par_optico_sep_mas, '5120.5');
+  const sistema = { comps: [{ n: 'B', k: 'w', pair: 'STF 1', rho: 5000 }, { n: 'C', k: 'w', rho: 20000 }, { n: 'D', k: 'o', rho: 5100 }] };
+  assert.equal(wdsOptico(sistema, [5120.5]), 'B (STF 1)');
+  assert.equal(wdsOptico(sistema, [9000]), '');
+  assert.equal(wdsOptico(undefined, [5120.5]), '');
 });

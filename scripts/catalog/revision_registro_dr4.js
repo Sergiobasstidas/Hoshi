@@ -12,7 +12,10 @@
 // Las estrellas con gaia_revisar en el registro no se miran (fusion.js tampoco usa ese Gaia).
 // Variabilidad: la clase de DR4 y, si la tabla de su tipo la trae, el período y la amplitud en G.
 // Binarias: tipos de solución de las tablas de estrellas no simples (con las suplementarias) y si la órbita trae la
-// geometría completa (período, excentricidad, inclinación, nodo, periastro y semieje).
+// geometría completa (período, excentricidad, inclinación, nodo, periastro y semieje). También, si están bajadas:
+// sistemas con dos órbitas (triples), estrellas tironeadas por una compañera que no se ve (aceleración), velocidad
+// radial con tendencia, movimiento por variabilidad (VIM) y pares ópticos: dos fuentes que se ven juntas por
+// casualidad. Un par óptico cuya separación calza ±10 % con la de una compañera WDS que Hoshi dibuja se anota.
 // Las ~50 estrellas más brillantes (bright_source_astrometry) se buscan en Hoshi por posición.
 //
 // Uso: node scripts/catalog/revision_registro_dr4.js [--crudo data/raw/gaia_dr4] [--salida data/catalog/dr4]
@@ -53,7 +56,9 @@ const agrupar = (filas, clave) => {
 export const COLUMNAS_REV_REG = ['hsb', 'nombre', 'gaia_dr3', 'gaia_dr4', 'contraparte', 'd_hoshi', 'fuente_d',
   'plx_dr3', 'err_rel_dr3', 'plx_dr4', 'err_rel_dr4', 'ruwe_dr4', 'g_dr4', 'bp_rp_dr4', 'd_dr4', 'cambio_d',
   'veredicto_d', 'motivo', 'rv_dr4', 'rv_error_dr4', 'vbroad_dr4', 'clase_variable', 'tabla_variable', 'periodo_dias',
-  'amplitud_g', 'nss_tipos', 'nss_periodo_dias', 'nss_geometria', 'orbita_en_hoshi', 'par_resuelto', 'masas_dinamicas'];
+  'amplitud_g', 'nss_tipos', 'nss_periodo_dias', 'nss_geometria', 'orbita_en_hoshi', 'en_sistema_hoshi', 'par_resuelto',
+  'masas_dinamicas', 'nss_triple', 'nss_triple_periodos_dias', 'nss_aceleracion', 'nss_tendencia_vr', 'nss_vim',
+  'par_optico_sep_mas', 'wds_optico'];
 
 // ------------------------------------------------------------------ distancia
 
@@ -88,11 +93,26 @@ export function veredictoDistancia(dHoshi, fuente, p) {
 // ------------------------------------------------------------------ variabilidad
 
 // Período (días) y amplitud en G según la tabla de variabilidad. Las frecuencias de DR4 vienen en 1/día.
+// En las de período largo (LPV) frecuencia y amplitud son listas, una por término de la serie de Fourier: vale el
+// primero, y su amplitud (la mitad de pico a pico) se duplica para compararla con las demás.
+const primero = v => {
+  const t = String(v ?? '').trim();
+  if (!/^[[{]/.test(t)) return num(v);
+  try {
+    const lista = JSON.parse(t.replace(/^\{/, '[').replace(/\}$/, ']'));
+    return Array.isArray(lista) ? num(lista[0]) : null;
+  } catch {
+    return null;
+  }
+};
 const PERIODOS = {
   vari_cepheid: f => ({ periodo: num(f.pf) ?? num(f.p1_o), amplitud: num(f.peak_to_peak_g) }),
   vari_rrlyrae: f => ({ periodo: num(f.pf) ?? num(f.p1_o), amplitud: num(f.peak_to_peak_g) }),
   vari_eclipsing_binary: f => ({ periodo: num(f.frequency) > 0 ? 1 / num(f.frequency) : null, amplitud: num(f.derived_primary_ecl_depth) }),
-  vari_long_period_variable: f => ({ periodo: num(f.model_phot_frequency) > 0 ? 1 / num(f.model_phot_frequency) : null, amplitud: num(f.model_g_amplitude) }),
+  vari_long_period_variable: f => {
+    const fr = primero(f.model_phot_frequency), a = primero(f.model_g_amplitude);
+    return { periodo: fr > 0 ? 1 / fr : null, amplitud: a === null ? null : 2 * a };
+  },
   vari_rotation_modulation: f => ({ periodo: num(f.best_rotation_period), amplitud: num(f.max_fit_amplitude) }),
   vari_planetary_transit: f => ({ periodo: num(f.transit_period), amplitud: num(f.transit_depth) }),
   vari_compact_companion: f => ({ periodo: num(f.period), amplitud: null }),
@@ -119,18 +139,51 @@ export function variabilidad(id, g, vari) {
 // ------------------------------------------------------------------ binarias
 
 const GEOMETRIA = ['period', 'eccentricity', 'inclination', 'pos_ascending_node', 'arg_periastron', 'semi_major_axis'];
+const tipos = filas => [...new Set(filas.map(f => f.solution_type).filter(Boolean))].join(';');
+// Pares (resueltos u ópticos) por cualquiera de las dos fuentes.
+export const porAmbas = filas => {
+  const m = new Map();
+  for (const f of filas) {
+    for (const id of new Set([f.source_id, f.source_id_secondary])) {
+      if (!id) continue;
+      if (!m.has(id)) m.set(id, []);
+      m.get(id).push(f);
+    }
+  }
+  return m;
+};
+const deAmbas = (pares, id) => (pares instanceof Map ? pares.get(id) ?? [] : (pares ?? []).filter(p => p.source_id === id || p.source_id_secondary === id));
+
 export function binaria(id, nss) {
   const orbitas = nss.orbitas.get(id) ?? [];
   const completa = orbitas.find(o => GEOMETRIA.every(c => num(o[c]) !== null));
-  const pares = nss.pares.filter(p => p.source_id === id || p.source_id_secondary === id);
+  const pares = deAmbas(nss.pares, id);
   const masas = (nss.masas.get(id) ?? []).filter(m => !m.m1_ref && num(m.m1) !== null && num(m.m2) !== null);
+  const triples = nss.triples?.get(id) ?? [];
+  const opticos = deAmbas(nss.opticos, id);
   return {
-    nss_tipos: [...new Set(orbitas.map(o => o.solution_type))].join(';'),
+    nss_tipos: tipos(orbitas),
     nss_periodo_dias: red(num((completa ?? orbitas[0])?.period), 6),
     nss_geometria: orbitas.length ? (completa ? 'completa' : 'parcial') : '',
-    par_resuelto: [...new Set(pares.map(p => p.solution_type))].join(';'),
+    par_resuelto: tipos(pares),
     masas_dinamicas: masas.length ? `m1 ${masas[0].m1}, m2 ${masas[0].m2}` : '',
+    nss_triple: tipos(triples),
+    nss_triple_periodos_dias: triples.length ? [triples[0].period, triples[0].period2].map(v => red(num(v), 6)).filter(v => v !== '').join('; ') : '',
+    nss_aceleracion: tipos(nss.aceleraciones?.get(id) ?? []),
+    nss_tendencia_vr: tipos(nss.tendencias?.get(id) ?? []),
+    nss_vim: tipos(nss.vim?.get(id) ?? []),
+    par_optico_sep_mas: opticos.map(o => red(num(o.separation), 5)).filter(v => v !== '').join(';'),
   };
+}
+
+// Compañeras WDS de un sistema de Hoshi (dibujadas por separación y ángulo) con la separación de un par óptico de
+// DR4 (±10 %): DR4 dice que esas dos estrellas solo se ven juntas.
+export const OPTICO_CALZA = 0.1;
+export function wdsOptico(sistema, separacionesMas) {
+  if (!sistema || !separacionesMas.length) return '';
+  return sistema.comps.filter(c => c.k === 'w' && num(c.rho) > 0
+    && separacionesMas.some(s => Math.abs(s - num(c.rho)) / num(c.rho) <= OPTICO_CALZA))
+    .map(c => `${c.n}${c.pair ? ` (${c.pair})` : ''}`).join(';');
 }
 
 // ------------------------------------------------------------------ las más brillantes
@@ -209,6 +262,17 @@ export function resumir(filas, brillantes) {
       geometria_completa_sin_orbita_en_hoshi: filas.filter(f => f.nss_geometria === 'completa' && f.orbita_en_hoshi !== 'sí').length,
       en_par_resuelto: filas.filter(f => f.par_resuelto).length,
       con_masas_dinamicas: filas.filter(f => f.masas_dinamicas).length,
+      triples: filas.filter(f => f.nss_triple).length,
+      triples_por_tipo: contar(filas.flatMap(f => (f.nss_triple ? f.nss_triple.split(';') : []).map(t => ({ t }))), x => x.t),
+      con_aceleracion: filas.filter(f => f.nss_aceleracion).length,
+      aceleracion_por_tipo: contar(filas.flatMap(f => (f.nss_aceleracion ? f.nss_aceleracion.split(';') : []).map(t => ({ t }))), x => x.t),
+      con_tendencia_vr: filas.filter(f => f.nss_tendencia_vr).length,
+      con_vim: filas.filter(f => f.nss_vim).length,
+      en_par_optico: filas.filter(f => f.par_optico_sep_mas).length,
+      wds_optico: filas.filter(f => f.wds_optico).map(f => `${f.nombre || `HSB ${f.hsb}`}: ${f.wds_optico}`),
+      // Estrellas que Hoshi muestra solas y que DR4 ve dobles (órbita, triple, par resuelto, aceleración o tendencia).
+      dobles_que_hoshi_muestra_solas: filas.filter(f => !f.en_sistema_hoshi
+        && (f.nss_tipos || f.nss_triple || f.par_resuelto || f.nss_aceleracion || f.nss_tendencia_vr)).length,
     },
     brillantes: brillantes ?? [],
   };
@@ -228,8 +292,13 @@ export function cargarRegistroDr4(crudo) {
     vecinos: indexarVecinos(vecinos),
     nss: {
       orbitas: agrupar(conSupp(dir, 'nss_two_body_orbit'), 'source_id'),
-      pares: conSupp(dir, 'nss_resolved_pair'),
+      pares: porAmbas(conSupp(dir, 'nss_resolved_pair')),
       masas: agrupar(conSupp(dir, 'nss_masses'), 'source_id'),
+      triples: agrupar(conSupp(dir, 'nss_multiple_orbits'), 'source_id'),
+      aceleraciones: agrupar(conSupp(dir, 'nss_acceleration_astro'), 'source_id'),
+      tendencias: agrupar(leerCsv(path.join(dir, 'nss_non_linear_spectro.csv')), 'source_id'),
+      vim: agrupar(leerCsv(path.join(dir, 'nss_vim_fl.csv')), 'source_id'),
+      opticos: porAmbas(leerCsv(path.join(dir, 'optical_pair.csv'))),
     },
     vari: { clases: agrupar(leerCsv(path.join(dir, 'vari_classifier_result.csv')), 'source_id'), tablas },
     // La de TAP (paso brillantes) o, si no está, la copia entera del CDN de ESA (descargar_dr4_cdn.js).
@@ -255,6 +324,7 @@ export function revisarRegistro({ crudo, salida, registro, fuentes, gaiaDr3, sis
       hsb: r.hsb, nombre: r.nombre || nombres.get(r.hsb) || '', gaia_dr3: r.gaia_dr3, d_hoshi: num(f.d), fuente_d: f.fuente_d,
       plx_dr3: g3?.parallax ?? '', err_rel_dr3: num(g3?.parallax) > 0 ? red(num(g3.parallax_error) / num(g3.parallax), 3) : '',
       orbita_en_hoshi: orbitas.has(r.hsb) || orbitas.has(r.primaria_hsb) ? 'sí' : '',
+      en_sistema_hoshi: sistemas[r.hsb] || sistemas[r.primaria_hsb] ? 'sí' : '',
     };
     if (r.gaia_revisar) {
       filas.push({ ...base, contraparte: '', veredicto_d: 'Gaia en revisión en el registro' });
@@ -276,6 +346,10 @@ export function revisarRegistro({ crudo, salida, registro, fuentes, gaiaDr3, sis
       clase_variable: v.clase, tabla_variable: v.tabla, periodo_dias: red(v.periodo, 6), amplitud_g: red(v.amplitud, 3),
       ...(g ? binaria(g.source_id, dr4.nss) : {}),
     });
+    const fila = filas[filas.length - 1];
+    if (fila.par_optico_sep_mas) {
+      fila.wds_optico = wdsOptico(sistemas[r.hsb] ?? sistemas[r.primaria_hsb], fila.par_optico_sep_mas.split(';').map(Number));
+    }
   }
   const brillantes = brillantesEnHoshi(dr4.brillantes, estrellas, fuentes);
   const resumen = resumir(filas, brillantes);
