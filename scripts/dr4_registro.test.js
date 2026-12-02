@@ -6,7 +6,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { parse } from 'csv-parse/sync';
 import { paralajeUtil, veredictoDistancia, variabilidad, binaria, brillantesEnHoshi, revisarRegistro,
-  cargarContextoRegistro, TABLAS_VARIABLES } from './catalog/revision_registro_dr4.js';
+  cargarContextoRegistro, TABLAS_VARIABLES, SIN_ASTROMETRIA } from './catalog/revision_registro_dr4.js';
 
 // Revisión de todo el registro HSB con Gaia DR4. Usa los datos de EJEMPLO de scripts/fixtures/dr4 (valores
 // inventados, source_id reales del registro) como si fueran la descarga del paso `registro`.
@@ -97,4 +97,22 @@ test('Revisión del registro con la descarga de ejemplo', () => {
   const csv = parse(zlib.gunzipSync(fs.readFileSync(path.join(salida, 'revision_registro.csv.gz'))).toString('utf8'), { columns: true });
   assert.equal(csv.length, filas.length);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(salida, 'resumen_registro.json'), 'utf8')).variables, { ECL: 1 });
+});
+
+test('Registro desde la copia de archivos de ESA: vecinos sin gaia_source no inventan distancias', () => {
+  const crudo = fs.mkdtempSync(path.join(os.tmpdir(), 'hoshi-dr4-crudo-'));
+  fs.mkdirSync(path.join(crudo, 'registro'));
+  for (const n of fs.readdirSync(FIXTURES)) {
+    if (n === 'dr3_neighbourhood.csv') {
+      // Solo las 6 columnas del vecino, como escribe `extraer_dr4_cdn.js registro`.
+      const lineas = fs.readFileSync(path.join(FIXTURES, n), 'utf8').trim().split('\n').map(l => l.split(',').slice(0, 6).join(','));
+      fs.writeFileSync(path.join(crudo, 'registro', `${n}.gz`), zlib.gzipSync(lineas.join('\n') + '\n'));
+    } else if (/^nss_/.test(n)) fs.copyFileSync(path.join(FIXTURES, n), path.join(crudo, 'registro', n));
+  }
+  const salida = fs.mkdtempSync(path.join(os.tmpdir(), 'hoshi-dr4-'));
+  const { filas } = revisarRegistro({ crudo, salida, ...cargarContextoRegistro() });
+  const conDr4 = filas.filter(f => f.gaia_dr4);
+  assert.equal(conDr4.length, 11);
+  assert.ok(conDr4.every(f => f.veredicto_d === SIN_ASTROMETRIA && f.d_dr4 === '' && f.motivo === ''));
+  assert.ok(conDr4.some(f => f.nss_tipos), 'las estrellas no simples sí se cruzan');
 });

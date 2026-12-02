@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { leerListado, leerMd5, valor, filasACsv, PRODUCTOS, GRANDES, NSS, enParalelo } from './catalog/descargar_dr4_cdn.js';
 import { cercanas, paresConOrbita, agujerosNegros, resumirVerificacion } from './catalog/revision_dr4_verificacion.js';
-import { caminoHealpix, regionDe, leerTamanos, COLUMNAS, COLUMNAS_VECINOS, unirVecinos, bufferRemoto, limitador, buscador } from './catalog/extraer_dr4_cdn.js';
+import { caminoHealpix, regionDe, leerTamanos, COLUMNAS, COLUMNAS_VECINOS, unirVecinos, bufferRemoto, limitador, buscador, MAX_PODA } from './catalog/extraer_dr4_cdn.js';
 import { cargarDr4, revisarBinaria } from './catalog/cruce_dr4.js';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -176,6 +176,10 @@ test('Búsqueda por identificadores: sin repetidos, como texto para el Set y com
   assert.deepEqual(b.filtro, { source_id: { $in: [5853498713190525696n, 7n] } });
   const par = buscador(['7'], ['source_id', 'source_id_secondary']);
   assert.deepEqual(par.filtro, { $or: [{ source_id: { $in: [7n] } }, { source_id_secondary: { $in: [7n] } }] });
+  // Todo el registro: sin poda por páginas (se lee el archivo entero del disco), pero el Set sigue filtrando.
+  const muchos = buscador(Array.from({ length: MAX_PODA + 1 }, (_, i) => String(i + 1)));
+  assert.equal(muchos.filtro, undefined);
+  assert.equal(muchos.conjunto.size, MAX_PODA + 1);
 });
 
 test('Limitador: nunca más tareas a la vez que las permitidas', async () => {

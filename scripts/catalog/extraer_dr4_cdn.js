@@ -15,10 +15,13 @@
 //  contraparte en el cruce. Lo leído de cada archivo se guarda al paso en <salida>/partes/: si se corta, al volver a
 //  correrlo sigue donde quedó. <salida>/FUENTES.md anota archivos, bytes pedidos, filas y fecha.
 //
+// Con `registro`, para todos los Gaia DR3 del registro HSB y de CNS5, solo de las tablas ya bajadas enteras: vecinos
+// DR3 → DR4 (sin gaia_source) y estrellas no simples, a data/raw/gaia_dr4/cdn_registro/registro/, para
+// revision_registro_dr4.js --crudo data/raw/gaia_dr4/cdn_registro.
 // Con `planetas`, en cambio, saca las órbitas y masas de las tablas de estrellas no simples para los candidatos a
 // planeta de Gaia (gaia_exoplanet_candidates, bajada con descargar_dr4_cdn.js) a data/raw/gaia_dr4/cdn_planetas/.
 //
-// Uso: node scripts/catalog/extraer_dr4_cdn.js [planetas] [--local data/raw/gaia_dr4/cdn]
+// Uso: node scripts/catalog/extraer_dr4_cdn.js [registro | planetas] [--local data/raw/gaia_dr4/cdn]
 //      [--salida data/raw/gaia_dr4/cdn_g01] [--paralelo 6] [--pedidos 16]
 
 import crypto from 'node:crypto';
@@ -134,9 +137,14 @@ function metadatos(file) {
 }
 
 // Busca un conjunto de identificadores en las columnas `claves` de una tabla.
+// Con muchos identificadores (todo el registro) no se usan los índices de página: comparar cada página con todos
+// costaría más que leer el archivo entero, y esos archivos se leen del disco.
+export const MAX_PODA = 5000;
 export function buscador(ids, claves = ['source_id']) {
   const lista = [...new Set(ids.map(String))].map(BigInt);
-  return { claves, conjunto: new Set(lista.map(String)), filtro: claves.length === 1 ? { [claves[0]]: { $in: lista } } : { $or: claves.map(k => ({ [k]: { $in: lista } })) } };
+  const filtro = lista.length > MAX_PODA ? undefined
+    : claves.length === 1 ? { [claves[0]]: { $in: lista } } : { $or: claves.map(k => ({ [k]: { $in: lista } })) };
+  return { claves, conjunto: new Set(lista.map(String)), filtro };
 }
 
 // Filas de un archivo con alguno de los identificadores de `busca` en sus claves, solo con `columnas`. El mínimo y el
@@ -149,7 +157,7 @@ export async function leerFiltrado(file, columnas, busca) {
   if (faltan.length) throw new Error(`faltan columnas: ${faltan.join(', ')}`);
   if (!Number(metadata.num_rows)) return [];
   const leer = [...new Set([...busca.claves, ...columnas])];
-  const scan = await parquetScan({ file, metadata, columns: leer, pruningFilter: busca.filtro, compressors, usePageIndex: true });
+  const scan = await parquetScan({ file, metadata, columns: leer, pruningFilter: busca.filtro, compressors, usePageIndex: Boolean(busca.filtro) });
   const filas = [];
   for (const { rowStart, rowEnd } of scan.ranges) {
     const claves = await Promise.all(busca.claves.map(column => scan.readColumn({ column, rowStart, rowEnd })));
@@ -216,6 +224,14 @@ export function idsDeListas(binarias = LISTA_BINARIAS, distancias = LISTA_DISTAN
   return { dr3: [...dr3].sort(orden), hip: [...hip].sort((a, b) => a - b), soloHip };
 }
 
+// Gaia DR3 del registro HSB y de CNS5 (los mismos que el paso `registro` de descargar_dr4.py).
+export function idsRegistro(registro = './data/catalog/hsb_registro.csv', cns5 = './data/raw/cns5/cns5_main.csv') {
+  const leer = r => parse(fs.readFileSync(r, 'utf8'), { columns: true, skip_empty_lines: true });
+  const ids = new Set(leer(registro).map(f => f.gaia_dr3).filter(Boolean));
+  if (fs.existsSync(cns5)) for (const f of leer(cns5)) if (f.gaia_edr3_id) ids.add(f.gaia_edr3_id);
+  return [...ids].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
+}
+
 // Vecinos con las columnas de gaia_source unidas (vacías si la fuente no está en gaia_source).
 export function unirVecinos(vecinos, gaia) {
   const porId = new Map(gaia.map(g => [String(g.source_id), g]));
@@ -229,8 +245,8 @@ export function unirVecinos(vecinos, gaia) {
 }
 
 export class Extractor {
-  constructor({ local = './data/raw/gaia_dr4/cdn', salida = './data/raw/gaia_dr4/cdn_g01', paralelo = 6, pedidos = 16, cdn = CDN, avisar = () => {} } = {}) {
-    Object.assign(this, { local, salida, paralelo, cdn, avisar });
+  constructor({ local = './data/raw/gaia_dr4/cdn', salida = './data/raw/gaia_dr4/cdn_g01', paralelo = 6, pedidos = 16, cdn = CDN, soloLocal = false, avisar = () => {} } = {}) {
+    Object.assign(this, { local, salida, paralelo, cdn, soloLocal, avisar });
     this.turno = limitador(pedidos);
     this.cuenta = {};
   }
@@ -251,6 +267,7 @@ export class Extractor {
       c.locales++;
       return asyncBufferFromFile(ruta);
     }
+    if (this.soloLocal) throw new Error(`${tabla}: falta ${ruta ?? a.relativo} (bajarla entera antes con descargar_dr4_cdn.js ${tabla})`);
     c.remotos++;
     return bufferRemoto(`${this.cdn}/${producto}/${a.relativo}`, a.bytes, { turno: this.turno, cuenta: c });
   }
@@ -316,6 +333,17 @@ export class Extractor {
     return nss;
   }
 
+  // Todo el registro: vecinos DR4 de cada Gaia DR3 (sin las columnas de gaia_source, que no se baja) y sus estrellas
+  // no simples. Solo con las tablas ya bajadas enteras.
+  async registro(dr3) {
+    const dirPartes = path.join(this.salida, 'partes', sha(dr3.join(',')).slice(0, 12));
+    const vecinos = await this.recorrer('dr3_neighbourhood', PRODUCTOS.dr3_neighbourhood, COLUMNAS.dr3_neighbourhood,
+      buscador(dr3, ['dr3_source_id']), dirPartes, await this.archivos(PRODUCTOS.dr3_neighbourhood));
+    const dr4 = [...new Set(vecinos.map(v => v.source_id))];
+    this.avisar(`dr3_neighbourhood: ${vecinos.length} vecinos de ${dr3.length} source_id de DR3; ${dr4.length} fuentes de DR4`);
+    return { vecinos, nss: await this.nssDe(dr4, dirPartes), dr3: dr3.length, dr4: dr4.length };
+  }
+
   // Órbitas y masas de DR4 de los candidatos a planeta de Gaia (sus source_id ya son de DR4).
   async planetas(ids) {
     const nss = await this.nssDe(ids, path.join(this.salida, 'partes', sha(ids.join(',')).slice(0, 12)), NSS_PLANETAS);
@@ -348,14 +376,29 @@ export const CANDIDATOS_PLANETA = './data/raw/gaia_dr4/cdn/gaia_exoplanet_candid
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
   const opcion = (nombre, defecto) => (args.includes(nombre) ? args[args.indexOf(nombre) + 1] : defecto);
-  const planetas = args.includes('planetas');
+  const planetas = args.includes('planetas'), registro = args.includes('registro');
   const ex = new Extractor({
     local: opcion('--local', './data/raw/gaia_dr4/cdn'),
-    salida: opcion('--salida', planetas ? './data/raw/gaia_dr4/cdn_planetas' : './data/raw/gaia_dr4/cdn_g01'),
-    paralelo: Number(opcion('--paralelo', 6)), pedidos: Number(opcion('--pedidos', 16)),
+    salida: opcion('--salida', planetas ? './data/raw/gaia_dr4/cdn_planetas' : registro ? './data/raw/gaia_dr4/cdn_registro' : './data/raw/gaia_dr4/cdn_g01'),
+    paralelo: Number(opcion('--paralelo', 6)), pedidos: Number(opcion('--pedidos', 16)), soloLocal: registro,
     avisar: m => console.log(`${new Date().toISOString().slice(11, 19)} ${m}`),
   });
-  if (planetas) {
+  if (registro) {
+    const dr3 = idsRegistro();
+    console.log(`Registro HSB y CNS5: ${dr3.length} source_id de Gaia DR3`);
+    const r = await ex.registro(dr3);
+    const dir = path.join(ex.salida, 'registro');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'dr3_neighbourhood.csv.gz'), zlib.gzipSync(filasACsv(COLUMNAS.dr3_neighbourhood, r.vecinos)));
+    for (const t of NSS) fs.writeFileSync(path.join(dir, `${t}.csv`), filasACsv(COLUMNAS[t], r.nss[t]));
+    ex.escribir('data/raw/gaia_dr4/cdn_registro', `para los ${r.dr3} Gaia DR3 del registro HSB y de CNS5 (${r.dr4} fuentes de DR4).`
+      + ' Escribe `registro/` como el paso `registro` de `descargar_dr4.py`, pero sin las columnas de gaia_source (no se'
+      + ' baja): sirve para el enlace DR3 → DR4 y las estrellas no simples, no para distancias.', [
+      { archivo: null, nota: '`registro/dr3_neighbourhood.csv.gz`', tabla: 'dr3_neighbourhood', filas: r.vecinos },
+      ...NSS.map(t => ({ archivo: null, nota: `\`registro/${t}.csv\``, tabla: t, filas: r.nss[t] })),
+    ]);
+    console.log(`Listo en ${dir}: ${r.vecinos.length} vecinos; ${NSS.map(t => `${t} ${r.nss[t].length}`).join(', ')}`);
+  } else if (planetas) {
     const ids = [...new Set(parse(zlib.gunzipSync(fs.readFileSync(CANDIDATOS_PLANETA)).toString('utf8'), { columns: true }).map(f => f.source_id))];
     console.log(`Candidatos a planeta de Gaia DR4: ${ids.length} fuentes`);
     const r = await ex.planetas(ids);

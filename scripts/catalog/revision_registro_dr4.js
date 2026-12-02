@@ -36,6 +36,7 @@ const FUENTE_GAIA = 'Gaia DR3';
 const V_BRILLANTE = 4.5, SEP_BRILLANTE_ARCSEC = 5, SEP_SIN_MOVIMIENTO_ARCSEC = 90;
 
 const num = v => (v === undefined || v === null || v === '' ? null : Number(v));
+export const SIN_ASTROMETRIA = 'sin astrometría de DR4 en esta descarga';
 const red = (v, d = 4) => (v === null || v === undefined || !Number.isFinite(v) ? '' : +v.toPrecision(d));
 const leerGz = ruta => (fs.existsSync(ruta) ? parse(zlib.gunzipSync(fs.readFileSync(ruta)).toString('utf8'), { columns: true, skip_empty_lines: true }) : []);
 const conSupp = (dir, tabla) => [...leerCsv(path.join(dir, `${tabla}.csv`)), ...leerCsv(path.join(dir, `${tabla}_supp.csv`))];
@@ -217,6 +218,8 @@ export function cargarRegistroDr4(crudo) {
   for (const t of TABLAS_VARIABLES) tablas[t] = agrupar(leerCsv(path.join(dir, `${t}.csv`)), 'source_id');
   return {
     hay: vecinos.length > 0,
+    // La copia del CDN (extraer_dr4_cdn.js registro) trae los vecinos sin las columnas de gaia_source.
+    conAstrometria: vecinos.length > 0 && 'parallax' in vecinos[0],
     vecinos: indexarVecinos(vecinos),
     nss: {
       orbitas: agrupar(conSupp(dir, 'nss_two_body_orbit'), 'source_id'),
@@ -254,7 +257,7 @@ export function revisarRegistro({ crudo, salida, registro, fuentes, gaiaDr3, sis
     }
     const c = contraparte(r.gaia_dr3, dr4.vecinos);
     const g = c.fila;
-    const p = paralajeUtil(g);
+    const p = dr4.conAstrometria ? paralajeUtil(g) : { util: false, motivo: '' };
     const dHoshi = num(f.d);
     const v = g ? variabilidad(g.source_id, g, dr4.vari) : { clase: '', tabla: '', periodo: null, amplitud: null };
     filas.push({
@@ -262,7 +265,8 @@ export function revisarRegistro({ crudo, salida, registro, fuentes, gaiaDr3, sis
       plx_dr4: g?.parallax ?? '', err_rel_dr4: p.plx > 0 && p.err > 0 ? red(p.err / p.plx, 3) : '',
       ruwe_dr4: g?.ruwe ?? '', g_dr4: g?.phot_g_mean_mag ?? '', bp_rp_dr4: g?.bp_rp ?? '',
       d_dr4: p.util ? red(1000 / p.plx, 6) : '', cambio_d: p.util && dHoshi > 0 ? red((1000 / p.plx - dHoshi) / dHoshi, 3) : '',
-      veredicto_d: g ? veredictoDistancia(dHoshi, f.fuente_d, p) : 'sin contraparte en DR4', motivo: p.motivo,
+      veredicto_d: !g ? 'sin contraparte en DR4' : dr4.conAstrometria ? veredictoDistancia(dHoshi, f.fuente_d, p) : SIN_ASTROMETRIA,
+      motivo: p.motivo,
       rv_dr4: g?.radial_velocity ?? '', rv_error_dr4: g?.radial_velocity_error ?? '', vbroad_dr4: g?.vbroad ?? '',
       clase_variable: v.clase, tabla_variable: v.tabla, periodo_dias: red(v.periodo, 6), amplitud_g: red(v.amplitud, 3),
       ...(g ? binaria(g.source_id, dr4.nss) : {}),
