@@ -22,6 +22,7 @@
     "dr4:extraer": "node scripts/catalog/extraer_dr4_cdn.js",
     "dr4:verificacion": "node scripts/catalog/revision_dr4_verificacion.js",
     "dr4:barrer": "node scripts/catalog/barrer_dr4_gaia_source.js",
+    "capa:dr4": "node --max-old-space-size=8192 scripts/build_capa_dr4.js",
     "descargar:red": "node scripts/catalogo.mjs --descargar",
     "descargar:cercanas": "python3 scripts/catalog/descargar_cercanas.py cns5 && python3 scripts/catalog/descargar_cercanas.py gcns && python3 scripts/catalog/descargar_cercanas.py tmass && python3 scripts/catalog/descargar_cercanas.py astrometria && python3 scripts/catalog/descargar_cercanas.py hipparcos"
   },

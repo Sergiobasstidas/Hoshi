@@ -11,6 +11,7 @@ import { claseSuperficie, fisicaDibujo } from './fisicaDibujo';
 import { M_MIN, M_STEP, capaOculta, escalasDeGrupo, tablaColores } from './gaiaCapa.js';
 import { posicionesCapa } from './estrellasBin.js';
 import { geometriaSoltada } from './geometriaGpu.js';
+import CapaEnBloques from './CapaEnBloques.jsx';
 
 const vertexShader = `
   attribute float luminosity;
@@ -208,6 +209,9 @@ const unidoVertex = `
     float individualLuminosity = clamp(pow(2.0, (1.3 - absoluteMagnitude) * 0.15), 0.45, 1.5) * energia;
 
     vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+    // Posición en la escena: en el cielo unido es la misma; en los bloques de la capa (CapaEnBloques.jsx) va respecto de
+    // la esquina de su bloque.
+    vec3 enEscena = (modelMatrix * vec4(position, 1.0)).xyz;
     float distanceToEye = max(length(mvPosition.xyz), 0.001);
     float nearSize = 1.0 / sqrt(distanceToEye + 0.5);
     float backgroundSize = clamp(2.8 + 2.5 * nearSize, 2.8, 5.5);
@@ -225,7 +229,7 @@ const unidoVertex = `
       vAlpha = clamp(0.08 * pow(10.0, 0.4 * (limite - apparentMagnitude)), 0.0, 1.0) * gananciaK;
       gl_PointSize = clamp(2.5 + 1.6 * (limite - apparentMagnitude), 1.5, 34.0) * pixelRatio;
       // Proxima, mientras su nombre se ve (modosBrillo.js): al menos como una estrella apenas visible.
-      float proxima = esCapa < 0.5 && length(position - proximaPos) < 1e-5 ? proximaAlpha : 0.0;
+      float proxima = esCapa < 0.5 && length(enEscena - proximaPos) < 1e-5 ? proximaAlpha : 0.0;
       vAlpha = max(vAlpha, proxima * 0.08 * gananciaK);
       gl_PointSize = max(gl_PointSize, proxima * 2.5 * pixelRatio);
     } else {
@@ -234,7 +238,7 @@ const unidoVertex = `
       // vista desde lejos. Los nombres se ven solo hasta 120 años luz de la cámara (VisualGuides.jsx), muy dentro de
       // RADIO_LEJOS_PC, así que ningún nombre queda sin su punto; la estrella visitada se dibuja aparte y la elegida (la de
       // la ficha y la marca, elegidaPos) no se apaga.
-      if ((k < 2 || length(position - solPos) > 1e-6) && length(position - elegidaPos) > 0.1) vAlpha *= mix(1.0, min(1.0, pow(${RADIO_LEJOS_PC.toFixed(1)} / distanceToEye, 2.0)), lejania);
+      if ((k < 2 || length(enEscena - solPos) > 1e-6) && length(enEscena - elegidaPos) > 0.1) vAlpha *= mix(1.0, min(1.0, pow(${RADIO_LEJOS_PC.toFixed(1)} / distanceToEye, 2.0)), lejania);
       // «Mapa» nunca queda más tenue ni más chico que «Binoculares» (mismo criterio que vertexShader).
       vAlpha = max(vAlpha, clamp(0.08 * pow(10.0, 0.4 * (${LIMITE_BINOCULARES.toFixed(1)} - apparentMagnitude)), 0.0, 1.0) * gananciaK);
       gl_PointSize = max(gl_PointSize, clamp(2.5 + 1.6 * (${LIMITE_BINOCULARES.toFixed(1)} - apparentMagnitude), 1.5, 34.0) * pixelRatio);
@@ -246,7 +250,7 @@ const unidoVertex = `
     gl_Position = projectionMatrix * mvPosition;
     // Las invisibles no se dibujan: la capa siempre y, lejos del Sol, también las del catálogo (salvo el Sol y la elegida),
     // que apiladas en el píxel del Sol costaban ~20.000 fragmentos por cuadro desde la galaxia.
-    bool protegida = (k == 2 && length(position - solPos) < 1e-6) || length(position - elegidaPos) < 0.1;
+    bool protegida = (k == 2 && length(enEscena - solPos) < 1e-6) || length(enEscena - elegidaPos) < 0.1;
     if (vAlpha < 0.002 && (esCapa > 0.5 || (lejania > 0.0 && !protegida))) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     #include <logdepthbuf_vertex>
   }
@@ -288,7 +292,7 @@ function escalasCatalogo(lista) {
 }
 
 function CieloUnido({ catalogo, capa, visibles, aparte, origin, gain, fundido, elegida = null }) {
-  const materialRef = useRef(), puntosRef = useRef();
+  const materialRef = useRef(), puntosRef = useRef(), bloquesRef = useRef();
   const invalidate = useThree(state => state.invalidate);
   const nCat = catalogo.length, nCapa = capa?.n ?? 0, total = nCat + nCapa;
   // Clase base de cada estrella, escalas de grupo y tabla de color de la capa.
@@ -382,17 +386,22 @@ function CieloUnido({ catalogo, capa, visibles, aparte, origin, gain, fundido, e
     u.distantSize.value = 1 - 0.22 * THREE.MathUtils.smoothstep(distance, 50, 300);
     u.lejania.value = smoothRange(distance, ...LEJANIA_PC);
     // Lejos (hacia los 53.000 años luz) el cielo unido ya no aporta nada visible y se apaga.
-    if (puntosRef.current) puntosRef.current.visible = !(u.ganancia.value[1] < 0.02 && u.exposicion.value[0] < 0.002);
+    const visible = !(u.ganancia.value[1] < 0.02 && u.exposicion.value[0] < 0.002);
+    if (puntosRef.current) puntosRef.current.visible = visible;
+    if (bloquesRef.current) bloquesRef.current.visible = visible;
     u.solPos.value.set(-origin[0], -origin[1], -origin[2]);
     if (elegida && Number.isFinite(elegida.x)) u.elegidaPos.value.set(elegida.x - origin[0], elegida.y - origin[1], elegida.z - origin[2]);
     else u.elegidaPos.value.set(1e9, 1e9, 1e9);
   });
-  return (
+  // Los bloques de la capa (Gaia DR4 hasta 200 pc) usan el mismo material, así que reciben los mismos uniformes cada
+  // cuadro; se piden después de la capa, para no competir con ella al cargar.
+  return <>
     <points ref={puntosRef} frustumCulled={false} geometry={geometria}>
       <shaderMaterial ref={materialRef} uniforms={uniforms} vertexShader={unidoVertex} fragmentShader={unidoFragment}
         transparent depthWrite={false} depthTest blending={THREE.AdditiveBlending} toneMapped={false} />
     </points>
-  );
+    <group ref={bloquesRef}>{capa && <CapaEnBloques materialRef={materialRef} origin={origin} />}</group>
+  </>;
 }
 
 // Estrella enfocada o de partida: marcador anclado y su esfera.

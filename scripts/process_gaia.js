@@ -31,23 +31,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import readline from 'node:readline';
-import { parse } from 'csv-parse/sync';
+import { CATALOG_EPOCH, DEG, GAIA_EPOCH, MAS_TO_DEG, estrellasDeHoshi, lowerBound, marcarDuplicados } from './catalog/duplicados_capa.js';
 
 // === CONFIGURACIÓN ===
 const RAW_PATH = './data/raw/gaia/gaia_dr3_1m.csv.gz';
-const ATHYG_PATH = './data/raw/hyglike_from_athyg_v32.csv';
-const STARS_PATH = './data/processed/stars_15pc.json';
-const IDENTITY_PATH = './data/catalog/star_identity.json';
-const HOSTS_PATH = './data/catalog/added_hosts.json';
-const SYSTEMS_PATH = './data/processed/star_systems.json';
 const OUTPUT_PATH = './data/processed/gaia-1m.bin';
 // source_id de cada estrella dibujada, en el orden del binario (para su número HSB). No se versiona.
 const ORDER_PATH = './data/catalog/gaia_capa_orden.txt.gz';
 // Qué se hizo con cada fuente (para el registro HSB): dibujada, fuera del millón o duplicado de una
 // estrella de Hoshi (por source_id, posición o compañera), con el id de esa estrella. No se versiona.
 const SELECTION_PATH = './data/catalog/gaia_1m_seleccion.csv.gz';
-// Registro HSB: Gaia DR3 de cada estrella de Hoshi (también las que entraron desde el registro).
-const REGISTRY_PATH = './data/catalog/hsb_registro.csv';
 // GCNS (Gaia Catalogue of Nearby Stars): se suman a la capa las fuentes fiables que no son estrellas de Hoshi,
 // todas, aparte del tope de MAX_STARS del millón. Mismo criterio que el registro HSB.
 const GCNS_PATH = './data/raw/gcns/gcns_main.csv.gz';
@@ -57,20 +50,6 @@ const MAX_STARS = 1_000_000;
 const FORMAT_VERSION = 1;
 const HEADER_BYTES = 16;
 
-// Cruce por posición: radio y época
-const MATCH_RADIUS_ARCSEC = 3;
-const GAIA_EPOCH = 2016.0;    // ref_epoch de gaia_source en DR3
-const CATALOG_EPOCH = 2000.0; // AT-HYG y stars_15pc.json están en J2000
-// Tolerancias de magnitud, las mismas de scripts/catalog/cruzar_gaia_posicion.py
-const TOL_MAG = 1.0;          // |V(Gaia) − V(AT-HYG)| con color
-const G_MINUS_V_MIN = -1.5;   // sin color: G puede ser hasta 1,5 mag más brillante que V…
-const G_MINUS_V_MAX = 0.5;    // …o 0,5 mag más débil
-// Compañeras que Hoshi ya dibuja desde star_systems.json (las que no son una estrella propia)
-const COMP_SEP_FACTOR = 1.5;  // radio de búsqueda = 1,5 × separación máxima del sistema (UA)…
-const COMP_SEP_MARGIN_ARCSEC = 3; // …más este margen por la posición del catálogo
-const COMP_TOL_PLX = 0.15;    // paralaje de Gaia a ±15 % de la de la estrella principal
-const COMP_TOL_MAG = 1.5;     // |V(Gaia) − V de la compañera| cuando el sistema la trae
-
 // Escalas de cuantización (ver encabezado)
 const M_MIN = -12;
 const M_STEP = 0.125;
@@ -78,75 +57,20 @@ const C_MIN = -1;
 const C_STEP = 0.035;
 const C_NONE = 255;
 
-const DEG = Math.PI / 180;
-const MAS_TO_DEG = 1 / 3.6e6;
 
-
-// === 1. Estrellas que ya tiene Hoshi ===
-// stars_15pc.json no guarda el source_id de Gaia; se recupera de star_identity.json
-// (AT-HYG ↔ Gaia vía HIP o posición) y de added_hosts.json (anfitrionas de exoplanetas).
-for (const p of [RAW_PATH, ATHYG_PATH, STARS_PATH, IDENTITY_PATH, HOSTS_PATH, SYSTEMS_PATH]) {
-  if (!fs.existsSync(p)) {
-    console.error(`❌ Falta ${p}`);
-    process.exit(1);
-  }
+// === 1. Estrellas que ya tiene Hoshi (duplicados_capa.js) ===
+if (!fs.existsSync(RAW_PATH)) {
+  console.error(`❌ Falta ${RAW_PATH}`);
+  process.exit(1);
 }
-const hoshiStars = JSON.parse(fs.readFileSync(STARS_PATH, 'utf-8'));
-const gaiaById = new Map();
-for (const s of JSON.parse(fs.readFileSync(IDENTITY_PATH, 'utf-8')).stars) if (s.gaia) gaiaById.set(s.i, s.gaia);
-for (const s of JSON.parse(fs.readFileSync(HOSTS_PATH, 'utf-8')).stars) if (s.gaia) gaiaById.set(s.i, s.gaia);
-// Gaia DR3 del registro HSB por estrella (puede diferir del de star_identity tras la revisión de Gaia).
-const registryGaia = new Map();
-if (fs.existsSync(REGISTRY_PATH)) {
-  for (const r of parse(fs.readFileSync(REGISTRY_PATH, 'utf-8'), { columns: true })) if (r.gaia_dr3 && r.estado === 'activa') registryGaia.set(Number(r.hsb), r.gaia_dr3);
+let hoshi;
+try {
+  hoshi = estrellasDeHoshi();
+} catch (err) {
+  console.error(`❌ ${err.message}`);
+  process.exit(1);
 }
-
-const knownSourceIds = new Set();
-const idBySourceId = new Map();
-const withoutId = [];
-for (const s of hoshiStars) {
-  // Los miembros de cúmulos globulares (build_globulares.js) no se sacan de la capa: build_estrellas.js los deja en su
-  // lugar como ocultos, para que no cambien los índices de la capa.
-  if (s.dataOrigin === 'globular' || s.dataOrigin === 'famosa') continue;
-  const extra = registryGaia.get(s.i);
-  if (extra && extra !== gaiaById.get(s.i)) { knownSourceIds.add(extra); idBySourceId.set(extra, s.i); }
-  if (!gaiaById.has(s.i) && extra) gaiaById.set(s.i, extra);
-  const sid = gaiaById.get(s.i);
-  if (sid) { knownSourceIds.add(sid); idBySourceId.set(sid, s.i); }
-  else if (s.d > 0) withoutId.push(s); // el Sol (d = 0) no cuenta
-}
-console.log(`✓ Estrellas en Hoshi: ${hoshiStars.length.toLocaleString()}; con source_id de Gaia: ${knownSourceIds.size.toLocaleString()}; sin él: ${withoutId.length}`);
-
-// Para las que no tienen source_id se busca su posición J2000 y su movimiento propio en AT-HYG.
-// Las anfitrionas añadidas sin Gaia no están en AT-HYG: se usa la dirección de x, y, z sin movimiento propio.
-const athyg = new Map();
-for (const r of parse(fs.readFileSync(ATHYG_PATH, 'utf-8'), { columns: true, skip_empty_lines: true })) {
-  athyg.set(parseInt(r.id), r);
-}
-const num = v => (v === undefined || v === '' ? null : Number(v));
-function positionAtGaiaEpoch(s) {
-  const r = athyg.get(s.i);
-  let ra, dec, pmra = 0, pmdec = 0, v;
-  if (r) {
-    ra = Number(r.ra) * 15;
-    dec = Number(r.dec);
-    pmra = num(r.pmra) ?? 0;   // mas/año, ya multiplicado por cos(dec) como en Hipparcos
-    pmdec = num(r.pmdec) ?? 0;
-    v = num(r.mag);
-  } else {
-    ra = ((Math.atan2(s.y, s.x) / DEG) + 360) % 360;
-    dec = Math.asin(s.z / s.d) / DEG;
-    v = s.m + 5 * Math.log10(s.d) - 5;
-  }
-  // Llevar la posición a la época de Gaia (2016,0) con el movimiento propio.
-  const dt = GAIA_EPOCH - CATALOG_EPOCH;
-  const cosDec = Math.max(Math.cos(dec * DEG), 1e-9);
-  return { i: s.i, ra: ra + (pmra * dt * MAS_TO_DEG) / cosDec, dec: dec + pmdec * dt * MAS_TO_DEG, v };
-}
-const probes = withoutId.map(positionAtGaiaEpoch);
-// Las fuentes de GCNS se comparan por posición con todas las estrellas de Hoshi: una brillante de Hoshi
-// puede estar enlazada a otro source_id (o a uno dudoso) y no debe aparecer otra vez en la capa.
-const probesGcns = hoshiStars.filter(s => s.d > 0).map(positionAtGaiaEpoch);
+console.log(`✓ Estrellas en Hoshi: ${hoshi.hoshiStars.length.toLocaleString()}; con source_id de Gaia: ${hoshi.knownSourceIds.size.toLocaleString()}; sin él: ${hoshi.withoutId.length}`);
 
 
 // === 2. Leer la descarga cruda (CSV comprimido, ordenado por G) ===
@@ -195,89 +119,8 @@ for await (const line of gcnsLines) {
 console.log(`✓ Filas de GCNS sumadas (fiables, fuera del millón): ${gcnsRows.toLocaleString()}`);
 
 
-// === 3. Duplicados ===
-// 3a. Por source_id.
-const duplicate = new Uint8Array(rows.length);
-// Motivo (1 = source_id, 2 = posición, 3 = compañera) y estrella de Hoshi de cada duplicado.
-const duplicateOf = new Float64Array(rows.length);
-let dupById = 0;
-rows.forEach((r, k) => {
-  if (knownSourceIds.has(r.sid)) { duplicate[k] = 1; duplicateOf[k] = idBySourceId.get(r.sid); dupById++; }
-});
-
-// 3b. Por posición (solo las estrellas de Hoshi sin source_id): a menos de MATCH_RADIUS_ARCSEC
-// en la época 2016,0 y con magnitud parecida. V de Gaia según Riello et al. (2021), tabla C.2.
-function vFromGaia(g, c) {
-  if (c === null) return null;
-  return g - (-0.02704 + 0.01424 * c - 0.2156 * c * c + 0.01426 * c ** 3);
-}
-const byDec = rows.map((_, k) => k).sort((a, b) => rows[a].dec - rows[b].dec);
-const decs = Float64Array.from(byDec, k => rows[k].dec);
-function lowerBound(arr, value) {
-  let lo = 0, hi = arr.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (arr[mid] < value) lo = mid + 1; else hi = mid;
-  }
-  return lo;
-}
-const radiusDeg = MATCH_RADIUS_ARCSEC / 3600;
-let dupByPosition = 0;
-for (const [lista, soloGcns] of [[probes, false], [probesGcns, true]]) for (const p of lista) {
-  if (p.v === null || !Number.isFinite(p.v)) continue;
-  for (let j = lowerBound(decs, p.dec - radiusDeg); j < decs.length && decs[j] <= p.dec + radiusDeg; j++) {
-    const k = byDec[j], r = rows[k];
-    if (duplicate[k] || (soloGcns && r.capa !== 'gcns')) continue;
-    const dra = (((r.ra - p.ra + 540) % 360) - 180) * Math.cos(p.dec * DEG);
-    if (Math.hypot(dra, r.dec - p.dec) > radiusDeg) continue;
-    const vg = vFromGaia(r.g, r.bprp);
-    const ok = vg !== null ? Math.abs(vg - p.v) <= TOL_MAG : (r.g - p.v >= G_MINUS_V_MIN && r.g - p.v <= G_MINUS_V_MAX);
-    if (ok) { duplicate[k] = 2; duplicateOf[k] = p.i; dupByPosition++; }
-  }
-}
-
-// 3c. Compañeras de binarias. star_systems.json dibuja compañeras que no están en stars_15pc.json
-// (las que no tienen «cid»), a partir de WDS, ORB6 y MSC. Las «hidden» no se dibujan y no cuentan. Si Gaia las resuelve aparecerían dobles.
-// Se descarta toda estrella de Gaia que esté alrededor de la principal dentro de la separación del
-// sistema (rho, o a·(1 + e) para las órbitas, ambas en UA), con la misma paralaje y, si el sistema
-// trae la magnitud V de la compañera, con un brillo compatible.
-const hoshiById = new Map(hoshiStars.map(s => [s.i, s]));
-let dupByCompanion = 0;
-// Los exoplanetas que WDS o MSC listaban como compañeras (data/processed/companeras_planeta.json, process_binaries.js)
-// también se quitan de la capa: su punto es el planeta.
-const sistemasCapa = JSON.parse(fs.readFileSync(SYSTEMS_PATH, 'utf-8'));
-const COMPANERAS_PLANETA = './data/processed/companeras_planeta.json';
-if (fs.existsSync(COMPANERAS_PLANETA)) {
-  for (const [id, planetas] of Object.entries(JSON.parse(fs.readFileSync(COMPANERAS_PLANETA, 'utf-8')))) {
-    sistemasCapa[id] = { ...(sistemasCapa[id] || {}), planetas };
-  }
-}
-for (const [id, system] of Object.entries(sistemasCapa)) {
-  const host = hoshiById.get(Number(id));
-  // También cuentan las compañeras que sí son estrella de Hoshi pero no tienen fuente Gaia
-  // propia (sin enlace, o enlazadas a la misma fuente que la principal, como p Eridani A y B).
-  const hostSid = gaiaById.get(Number(id));
-  const comps = [...(system.comps ?? []), ...(system.planetas ?? [])].filter(c => c.cid === undefined || !gaiaById.get(c.cid) || gaiaById.get(c.cid) === hostSid);
-  if (!host || !(host.d > 0) || comps.length === 0) continue;
-  const maxSepAu = Math.max(...comps.map(c => Math.max(c.rho ?? 0, (c.a ?? 0) * (1 + (c.e ?? 0)))));
-  if (!(maxSepAu > 0)) continue;
-  const compV = comps.map(c => c.v).filter(Number.isFinite);
-  const p = positionAtGaiaEpoch(host);
-  const hostPlx = 1000 / host.d;
-  const rDeg = (COMP_SEP_FACTOR * maxSepAu / host.d + COMP_SEP_MARGIN_ARCSEC) / 3600;
-  for (let j = lowerBound(decs, p.dec - rDeg); j < decs.length && decs[j] <= p.dec + rDeg; j++) {
-    const k = byDec[j], r = rows[k];
-    if (duplicate[k]) continue;
-    const dra = (((r.ra - p.ra + 540) % 360) - 180) * Math.cos(p.dec * DEG);
-    if (Math.hypot(dra, r.dec - p.dec) > rDeg) continue;
-    if (Math.abs(r.plx - hostPlx) / hostPlx > COMP_TOL_PLX) continue;
-    const vg = vFromGaia(r.g, r.bprp);
-    if (compV.length && vg !== null && Math.min(...compV.map(v => Math.abs(vg - v))) > COMP_TOL_MAG) continue;
-    duplicate[k] = 3;
-    duplicateOf[k] = Number(id);
-    dupByCompanion++;
-  }
-}
+// === 3. Duplicados (duplicados_capa.js): por source_id, por posición y compañeras de binarias ===
+const { duplicate, duplicateOf, dupById, dupByPosition, dupByCompanion } = marcarDuplicados(rows, hoshi);
 const dupTotal = dupById + dupByPosition + dupByCompanion;
 console.log(`✓ Duplicados descartados: ${dupTotal.toLocaleString()} (${dupById.toLocaleString()} por source_id, ${dupByPosition} por posición, ${dupByCompanion} compañeras de binarias)`);
 
